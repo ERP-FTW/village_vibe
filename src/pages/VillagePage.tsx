@@ -284,8 +284,8 @@ const VillagePage = () => {
             </div>
 
             <div className="flex items-center gap-2">
-              <Filter className="h-4 w-4 text-muted-foreground" />
-              <div className="flex gap-1">
+              <Filter className="h-4 w-4 shrink-0 text-muted-foreground" />
+              <div className="flex flex-wrap gap-1">
                 {(['all', 'today', 'week', 'month'] as const).map((filter) => (
                   <Button
                     key={filter}
@@ -306,31 +306,34 @@ const VillagePage = () => {
         {/* Content tabs */}
         <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
           <div className="flex justify-between items-center">
-            <TabsList>
-              <TabsTrigger value="all" className="flex items-center gap-2">
+            {/* Four filters with counts are wider than a phone: drop the icons and tighten the
+                spacing there, and wrap rather than push the page sideways if large counts
+                still do not fit. */}
+            <TabsList className="h-auto max-w-full flex-wrap justify-start">
+              <TabsTrigger value="all" className="flex items-center gap-1 px-1.5 sm:gap-2 sm:px-3">
                 All
-                <Badge variant="secondary" className="ml-1">
+                <Badge variant="secondary" className="px-1.5 sm:ml-1 sm:px-2.5">
                   {filteredContent.length}
                 </Badge>
               </TabsTrigger>
-              <TabsTrigger value="stories" className="flex items-center gap-2">
-                <BookOpen className="h-4 w-4" />
+              <TabsTrigger value="stories" className="flex items-center gap-1 px-1.5 sm:gap-2 sm:px-3">
+                <BookOpen className="hidden h-4 w-4 sm:block" />
                 Stories
-                <Badge variant="secondary" className="ml-1">
+                <Badge variant="secondary" className="px-1.5 sm:ml-1 sm:px-2.5">
                   {filteredStories.length}
                 </Badge>
               </TabsTrigger>
-              <TabsTrigger value="events" className="flex items-center gap-2">
-                <Calendar className="h-4 w-4" />
+              <TabsTrigger value="events" className="flex items-center gap-1 px-1.5 sm:gap-2 sm:px-3">
+                <Calendar className="hidden h-4 w-4 sm:block" />
                 Events
-                <Badge variant="secondary" className="ml-1">
+                <Badge variant="secondary" className="px-1.5 sm:ml-1 sm:px-2.5">
                   {filteredEvents.length}
                 </Badge>
               </TabsTrigger>
-              <TabsTrigger value="services" className="flex items-center gap-2">
-                <HandHeart className="h-4 w-4" />
+              <TabsTrigger value="services" className="flex items-center gap-1 px-1.5 sm:gap-2 sm:px-3">
+                <HandHeart className="hidden h-4 w-4 sm:block" />
                 Services
-                <Badge variant="secondary" className="ml-1">
+                <Badge variant="secondary" className="px-1.5 sm:ml-1 sm:px-2.5">
                   {filteredServices.length}
                 </Badge>
               </TabsTrigger>

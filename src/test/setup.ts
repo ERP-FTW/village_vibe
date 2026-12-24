@@ -1,9 +1,18 @@
 import '@testing-library/jest-dom';
 import { vi } from 'vitest';
 
-// Browser mocks, skipped for tests that opt into the node environment (e.g. signing,
-// which needs Node's Uint8Array).
+// Browser mocks, skipped for tests that opt into the node environment.
 if (typeof window !== 'undefined') {
+  // Under jsdom, TextEncoder returns Node's Uint8Array while the global Uint8Array is
+  // jsdom's, so the signing library rejects it. Re-wrapping the bytes lets component tests
+  // sign with real (throwaway) keys instead of mocking the signer.
+  const NativeTextEncoder = globalThis.TextEncoder;
+  globalThis.TextEncoder = class extends NativeTextEncoder {
+    encode(input?: string): Uint8Array<ArrayBuffer> {
+      return new Uint8Array(super.encode(input));
+    }
+  };
+
   // Mock window.matchMedia
   Object.defineProperty(window, 'matchMedia', {
     writable: true,

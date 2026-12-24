@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Route, Routes } from 'react-router-dom';
 import { nip19 } from 'nostr-tools';
@@ -161,15 +161,26 @@ describe('event visibility is the same wherever an event can be reached', () => 
       for (const event of ALL) {
         const watch = watchForRestricted();
         const view = render(<TestApp><EventView eventId={eventId(event)} /></TestApp>);
+        // The RSVP card and what it offers: the answers for an account, a login offer otherwise.
+        const rsvpCard = () => screen.queryByRole('region', { name: 'RSVP' });
+        const rsvpControls = () => screen.queryAllByRole('button', { name: /^(Going|Maybe|Can't Go|Change RSVP)$/ });
         if (allowed.includes(title(event))) {
           await waitFor(() => expect(screen.getByRole('heading', { name: title(event) })).toBeInTheDocument());
+          // The card these viewers get is the one the restricted branch must not render.
+          expect(rsvpCard()).toBeInTheDocument();
+          if (viewer) await waitFor(() => expect(rsvpControls()).toHaveLength(3));
+          else expect(within(rsvpCard()!).getByText(/log in to rsvp/i)).toBeInTheDocument();
+          expect(screen.getByRole('tab', { name: 'Attendees' })).toBeInTheDocument();
         } else {
           await waitFor(() => expect(screen.getByText(/is shown only to/i)).toBeInTheDocument());
           watch.stop();
           expect([...watch.seen]).toEqual([]);
-          // Nothing about the event is rendered: not its text, place or tabs.
+          // Nothing about the event is rendered: not its text, place, RSVP card or tabs.
           expect(document.body.textContent).not.toContain(event.content);
-          expect(screen.queryByRole('tab', { name: /RSVP/ })).not.toBeInTheDocument();
+          expect(rsvpCard()).not.toBeInTheDocument();
+          expect(rsvpControls()).toEqual([]);
+          expect(screen.queryByText(/checking your rsvp|log in to rsvp/i)).not.toBeInTheDocument();
+          expect(screen.queryByRole('tab')).not.toBeInTheDocument();
         }
         watch.stop();
         view.unmount();

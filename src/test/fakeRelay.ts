@@ -29,7 +29,14 @@ export class FakeRelay {
   /** Runs before each write: throw to refuse it, return a promise to delay it. */
   beforeEvent?: (event: NostrEvent) => void | Promise<void>;
 
+  /**
+   * While true the relay acknowledges writes but its reads do not show them yet, like a
+   * read served by a relay that has not caught up. Call `catchUp()` to make them visible.
+   */
+  lagging = false;
+
   private readonly stored = new Map<string, NostrEvent>();
+  private readonly notYetVisible: NostrEvent[] = [];
 
   /** Put events on the relay without counting them as published by the app under test. */
   seed(...events: NostrEvent[]): void {
@@ -63,8 +70,15 @@ export class FakeRelay {
   async event(event: NostrEvent): Promise<void> {
     await this.beforeEvent?.(event);
     if (!verifyEvent(event)) throw new Error('invalid: signature does not verify');
-    this.store(event);
+    if (this.lagging) this.notYetVisible.push(event);
+    else this.store(event);
     this.accepted.push(event);
+  }
+
+  /** Make the writes acknowledged while `lagging` visible to reads, and stop lagging. */
+  catchUp(): void {
+    this.lagging = false;
+    for (const event of this.notYetVisible.splice(0)) this.store(event);
   }
 
   /** Remote-signer logins ask the pool for a relay group; these tests never talk to one. */

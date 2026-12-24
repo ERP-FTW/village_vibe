@@ -2,6 +2,7 @@ import { useNostr } from '@nostrify/react';
 import { useMutation, useQueryClient, type QueryKey } from '@tanstack/react-query';
 import type { NostrEvent } from '@nostrify/nostrify';
 import { useCurrentUser } from './useCurrentUser';
+import { isNewerRSVP } from '@/lib/rsvp';
 
 type EventInput = Pick<NostrEvent, 'kind'> & Partial<Pick<NostrEvent, 'content' | 'tags' | 'created_at'>>;
 
@@ -64,6 +65,15 @@ export function useNostrPublish() {
       if (event.kind === 34550) {
         const identifier = event.tags.find(([name]) => name === 'd')?.[1];
         client.setQueryData(['tribe', `${event.pubkey}:${identifier}`], event);
+      }
+      if (event.kind === 31925) {
+        // The acknowledged answer is what the person sees at once, in their own RSVP and in
+        // the attendee list, whatever the reads that follow return in the meantime.
+        const referenced = event.tags.find(([name]) => name === 'a')?.[1]?.split(':').slice(1).join(':');
+        client.setQueryData<NostrEvent | null>(['user-rsvp', referenced, event.pubkey],
+          current => (isNewerRSVP(event, current) ? event : current));
+        client.setQueryData<NostrEvent[]>(['event-rsvps', referenced],
+          current => current && [...current.filter(rsvp => rsvp.id !== event.id), event]);
       }
       for (const queryKey of affectedQueries(event)) void client.invalidateQueries({ queryKey });
     },

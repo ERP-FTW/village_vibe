@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { useEvent, useEventRSVPs, useUserRSVP, useEventAttendance } from "@/hooks/useEvents";
 import { useCurrentUser } from "@/hooks/useCurrentUser";
 import { EventHeader } from "./EventHeader";
@@ -156,68 +157,74 @@ function RestrictedEvent({ visibility, loggedIn }: { visibility: EventVisibility
 /** The event itself. Mounted only for a viewer the event is shown to, so nothing here reads for anyone else. */
 function EventDetails({ event, eventId }: { event: NostrEvent; eventId: string }) {
   const { user } = useCurrentUser();
-  const { data: rsvps, isLoading: rsvpsLoading } = useEventRSVPs(eventId);
+  const { data: rsvps, isLoading: rsvpsLoading, isError: rsvpsFailed, refetch: retryRsvps } = useEventRSVPs(eventId);
   const { data: userRSVP } = useUserRSVP(eventId, user?.pubkey);
   const { data: attendanceRecords } = useEventAttendance(eventId);
 
   // Check if user is the event host
   const isHost = user?.pubkey === event.pubkey;
 
+  // The viewer's own answer is read separately (the attendee read is capped and can lag),
+  // so it is added here: the list then agrees with the header and the RSVP card. The list
+  // keeps one row per key, the newest, so this never counts anyone twice.
+  const attendeeRsvps = useMemo(() => (userRSVP ? [...(rsvps ?? []), userRSVP] : rsvps ?? []), [rsvps, userRSVP]);
+
   return (
     <div className="max-w-6xl mx-auto space-y-8">
       <EventHeader event={event} userRSVP={userRSVP} />
 
-      <Tabs defaultValue="coordination" className="space-y-6">
-        <TabsList>
-          <TabsTrigger value="coordination" className="flex items-center gap-2">
-            <ClipboardList className="h-4 w-4" />
-            Coordination
-          </TabsTrigger>
-          <TabsTrigger value="rsvp" className="flex items-center gap-2">
-            <Users className="h-4 w-4" />
-            RSVP & Attendees
-          </TabsTrigger>
-          <TabsTrigger value="discussion" className="flex items-center gap-2">
-            <MessageCircle className="h-4 w-4" />
-            Discussion
-          </TabsTrigger>
-          {isHost && (
-            <TabsTrigger value="checkin" className="flex items-center gap-2">
-              <QrCode className="h-4 w-4" />
-              Check-In
+      {/* The one RSVP control on the page, first after the header at every width. */}
+      <EventRSVP event={event} eventId={eventId} />
+
+      <Tabs defaultValue="attendees" className="space-y-6">
+        <div className="-mx-4 overflow-x-auto px-4 sm:mx-0 sm:px-0">
+          <TabsList>
+            <TabsTrigger value="attendees" className="flex items-center gap-2">
+              <Users className="h-4 w-4" />
+              Attendees
             </TabsTrigger>
-          )}
-          <TabsTrigger value="badges" className="flex items-center gap-2">
-            <Trophy className="h-4 w-4" />
-            Badges
-          </TabsTrigger>
-        </TabsList>
+            <TabsTrigger value="coordination" className="flex items-center gap-2">
+              <ClipboardList className="h-4 w-4" />
+              Coordination
+            </TabsTrigger>
+            <TabsTrigger value="discussion" className="flex items-center gap-2">
+              <MessageCircle className="h-4 w-4" />
+              Discussion
+            </TabsTrigger>
+            {isHost && (
+              <TabsTrigger value="checkin" className="flex items-center gap-2">
+                <QrCode className="h-4 w-4" />
+                Check-In
+              </TabsTrigger>
+            )}
+            <TabsTrigger value="badges" className="flex items-center gap-2">
+              <Trophy className="h-4 w-4" />
+              Badges
+            </TabsTrigger>
+          </TabsList>
+        </div>
 
-        <TabsContent value="coordination">
-          <EventCoordinationSection event={event} isHost={isHost} />
-        </TabsContent>
-
-        <TabsContent value="rsvp">
+        <TabsContent value="attendees">
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-            <div className="lg:col-span-1 space-y-6">
-              <EventRSVP
-                event={event}
-                userRSVP={userRSVP}
-                eventId={eventId}
+            <div className="lg:col-span-2">
+              <EventAttendeeList
+                rsvps={attendeeRsvps}
+                isLoading={rsvpsLoading}
+                attendanceRecords={attendanceRecords || []}
+                onRetry={rsvpsFailed ? () => { void retryRsvps(); } : undefined}
               />
+            </div>
+            <div className="lg:col-span-1">
               <AttendeeCheckIn
                 event={event}
                 eventId={eventId}
               />
             </div>
-            <div className="lg:col-span-2">
-              <EventAttendeeList
-                rsvps={rsvps || []}
-                isLoading={rsvpsLoading}
-                attendanceRecords={attendanceRecords || []}
-              />
-            </div>
           </div>
+        </TabsContent>
+
+        <TabsContent value="coordination">
+          <EventCoordinationSection event={event} isHost={isHost} />
         </TabsContent>
 
         {isHost && (

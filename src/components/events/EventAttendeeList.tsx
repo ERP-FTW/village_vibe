@@ -6,13 +6,16 @@ import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { genUserName } from "@/lib/genUserName";
 import { latestRSVPs } from "@/lib/rsvp";
-import { Users, UserCheck, UserX, HelpCircle } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Users, UserCheck, UserX, HelpCircle, RefreshCw } from "lucide-react";
 import { CHECK_IN_TRUST_NOTE } from '@/lib/attendance';
 
 interface EventAttendeeListProps {
   rsvps: NostrEvent[];
   isLoading: boolean;
   attendanceRecords?: NostrEvent[];
+  /** Set when the attendee read failed: the list may be incomplete, and this reads it again. */
+  onRetry?: () => void;
 }
 
 interface AttendeeCardProps {
@@ -109,7 +112,7 @@ function AttendeeCard({ rsvp, hasAttended }: AttendeeCardProps) {
   );
 }
 
-export function EventAttendeeList({ rsvps: allRsvps, isLoading, attendanceRecords }: EventAttendeeListProps) {
+export function EventAttendeeList({ rsvps: allRsvps, isLoading, attendanceRecords, onRetry }: EventAttendeeListProps) {
   // One entry per person: their latest RSVP
   const rsvps = latestRSVPs(allRsvps);
   if (isLoading) {
@@ -173,13 +176,26 @@ export function EventAttendeeList({ rsvps: allRsvps, isLoading, attendanceRecord
             Attendees
           </CardTitle>
         </CardHeader>
-        <CardContent className="text-center py-8">
-          <div className="text-4xl mb-4">👥</div>
-          <h3 className="text-lg font-semibold mb-2">No RSVPs yet</h3>
-          <p className="text-muted-foreground">
-            Be the first to RSVP for this event!
-          </p>
-        </CardContent>
+        {onRetry ? (
+          <CardContent className="text-center py-8 space-y-3" role="alert">
+            <h3 className="text-lg font-semibold">Could not load the attendees</h3>
+            <p className="text-muted-foreground">
+              The relay did not answer, so this is not an empty list.
+            </p>
+            <Button variant="outline" onClick={onRetry}>
+              <RefreshCw className="h-4 w-4 mr-2" />
+              Retry
+            </Button>
+          </CardContent>
+        ) : (
+          <CardContent className="text-center py-8">
+            <div className="text-4xl mb-4">👥</div>
+            <h3 className="text-lg font-semibold mb-2">No RSVPs yet</h3>
+            <p className="text-muted-foreground">
+              Be the first to RSVP for this event!
+            </p>
+          </CardContent>
+        )}
       </Card>
     );
   }
@@ -193,6 +209,15 @@ export function EventAttendeeList({ rsvps: allRsvps, isLoading, attendanceRecord
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-6">
+        {onRetry && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-dashed p-3 text-sm" role="alert">
+            <span className="text-muted-foreground">Could not load the other attendees.</span>
+            <Button variant="outline" size="sm" onClick={onRetry}>
+              <RefreshCw className="h-4 w-4 mr-2" />
+              Retry
+            </Button>
+          </div>
+        )}
         {/* Attended */}
         {attended.length > 0 && (
           <div className="space-y-3">

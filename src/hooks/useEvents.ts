@@ -202,13 +202,20 @@ export function useEventAttendance(eventId: string) {
   });
 }
 
-// Hook to get user's RSVP for a specific event
+/**
+ * The viewer's own RSVP for an event, read on its own: the attendee list is capped, so a
+ * missing row there says nothing about whether this person has answered.
+ *
+ * `null` means the relays answered and hold no RSVP from this key. While the read is
+ * pending or after it failed the data is `undefined`, which is not the same thing.
+ */
 export function useUserRSVP(eventId: string, userPubkey?: string) {
   const { nostr } = useNostr();
+  const client = useQueryClient();
 
   return useQuery({
     queryKey: ['user-rsvp', eventId, userPubkey],
-    queryFn: async (c) => {
+    queryFn: async (c): Promise<NostrEvent | null> => {
       if (!userPubkey) return null;
 
       const { signal } = c;
@@ -232,8 +239,12 @@ export function useUserRSVP(eventId: string, userPubkey?: string) {
         { signal },
       );
 
+      // An answer a relay already acknowledged in this session (useNostrPublish stores it
+      // here) is not replaced by a read from a relay that has not caught up with it.
+      const known = client.getQueryData<NostrEvent | null>(c.queryKey);
+
       // The user's own latest RSVP (they may have several d tags across clients)
-      return latestRSVPs(events.filter(validateRSVPEvent))[0] ?? null;
+      return latestRSVPs([...events.filter(validateRSVPEvent), ...(known ? [known] : [])])[0] ?? null;
     },
     enabled: !!userPubkey,
   });

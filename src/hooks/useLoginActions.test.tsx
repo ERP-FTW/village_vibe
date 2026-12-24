@@ -90,7 +90,8 @@ async function openAccountMenu() {
 /** Open the login dialog from wherever the person is: logged out, or adding an account. */
 async function openLoginDialog() {
   if (activeAccount() === 'none') {
-    await user.click(screen.getByRole('button', { name: /^log in$/i }));
+    // The account area's button comes first; the event's RSVP card offers the same one.
+    await user.click(screen.getAllByRole('button', { name: /^log in$/i })[0]);
   } else {
     const menu = await openAccountMenu();
     await user.click(within(menu).getByRole('menuitem', { name: /add another account/i }));
@@ -115,8 +116,8 @@ async function uploadKeyFile(nsec: string, filename = 'nostr-nsec-key.txt') {
 /** RSVP "Going" through the event page, and return the RSVP the relay accepted. */
 async function rsvpGoing(): Promise<NostrEvent> {
   const before = relay.acceptedOfKind(31925).length;
-  await user.click(await screen.findByRole('tab', { name: /RSVP/ }));
-  await user.click(await screen.findByRole('button', { name: /Going/ }));
+  const card = await screen.findByRole('region', { name: 'RSVP' });
+  await user.click(await within(card).findByRole('button', { name: 'Going' }));
   await waitFor(() => expect(relay.acceptedOfKind(31925)).toHaveLength(before + 1));
   return relay.acceptedOfKind(31925)[before];
 }
@@ -358,7 +359,8 @@ describe('what already worked keeps working', () => {
     await user.click(within(await openAccountMenu()).getByRole('menuitem', { name: /log out/i }));
     await waitFor(() => expect(activeAccount()).toBe('none'));
     expect(savedLoginIds(STORAGE_KEY)).toEqual([]);
-    expect(screen.getByRole('button', { name: /^log in$/i })).toBeInTheDocument();
+    // Logged out: the account area and the event's RSVP card both offer login.
+    expect(screen.getAllByRole('button', { name: /^log in$/i }).length).toBeGreaterThan(0);
   });
 
   it('switching accounts with a tribe and an event open changes who is recognised and who signs', async () => {

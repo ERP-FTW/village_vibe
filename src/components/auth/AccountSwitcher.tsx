@@ -14,6 +14,8 @@ import { RelaySelector } from '@/components/RelaySelector';
 import { WalletModal } from '@/components/WalletModal';
 import { useLoggedInAccounts, type Account } from '@/hooks/useLoggedInAccounts';
 import { genUserName } from '@/lib/genUserName';
+import { shortNpub } from '@/lib/npub';
+import { CopyNpubMenuItem } from './CopyNpubMenuItem';
 
 interface AccountSwitcherProps {
   onAddAccountClick: () => void;
@@ -36,13 +38,22 @@ export function AccountSwitcher({ onAddAccountClick }: AccountSwitcherProps) {
             <AvatarImage src={currentUser.metadata.picture} alt={getDisplayName(currentUser)} />
             <AvatarFallback>{getDisplayName(currentUser).charAt(0)}</AvatarFallback>
           </Avatar>
-          <div className='flex-1 text-left hidden md:block truncate'>
+          {/* The name can be shared by several accounts; the key cannot. */}
+          <div className='flex-1 min-w-0 text-left'>
             <p className='font-medium text-sm truncate'>{getDisplayName(currentUser)}</p>
+            <p className='text-xs text-muted-foreground truncate'>{shortNpub(currentUser.pubkey)}</p>
           </div>
-          <ChevronDown className='w-4 h-4 text-muted-foreground' />
+          <ChevronDown className='w-4 h-4 shrink-0 text-muted-foreground' />
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent className='w-56 p-2 animate-scale-in'>
+      <DropdownMenuContent className='w-64 max-w-[calc(100vw-1rem)] p-2 animate-scale-in'>
+        <div className='px-2 py-1.5'>
+          <p className='text-xs text-muted-foreground'>Using this account</p>
+          <p className='font-medium text-sm truncate'>{getDisplayName(currentUser)}</p>
+          <p className='text-xs text-muted-foreground'>{shortNpub(currentUser.pubkey)}</p>
+        </div>
+        <CopyNpubMenuItem pubkey={currentUser.pubkey} />
+        <DropdownMenuSeparator />
         <div className='font-medium text-sm px-2 py-1.5'>Switch Relay</div>
         <RelaySelector className="w-full" />
         <DropdownMenuSeparator />
@@ -57,8 +68,9 @@ export function AccountSwitcher({ onAddAccountClick }: AccountSwitcherProps) {
               <AvatarImage src={user.metadata.picture} alt={getDisplayName(user)} />
               <AvatarFallback>{getDisplayName(user)?.charAt(0) || <UserIcon />}</AvatarFallback>
             </Avatar>
-            <div className='flex-1 truncate'>
-              <p className='text-sm font-medium'>{getDisplayName(user)}</p>
+            <div className='flex-1 min-w-0'>
+              <p className='text-sm font-medium truncate'>{getDisplayName(user)}</p>
+              <p className='text-xs text-muted-foreground truncate'>{shortNpub(user.pubkey)}</p>
             </div>
             {user.id === currentUser.id && <div className='w-2 h-2 rounded-full bg-primary'></div>}
           </DropdownMenuItem>

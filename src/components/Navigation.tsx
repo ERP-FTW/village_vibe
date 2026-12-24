@@ -11,6 +11,8 @@ import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useAuthor } from "@/hooks/useAuthor";
 import { genUserName } from "@/lib/genUserName";
+import { shortNpub } from "@/lib/npub";
+import { CopyNpubMenuItem } from "@/components/auth/CopyNpubMenuItem";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { User, Settings, MessageCircle, Wifi, WifiOff, Menu } from "lucide-react";
 
@@ -133,7 +135,7 @@ export function Navigation() {
             {user ? (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button variant="ghost" className="relative h-10 w-10 rounded-full">
+                  <Button variant="ghost" className="relative h-10 w-10 rounded-full" aria-label="Account menu">
                     <Avatar className="h-10 w-10">
                       <AvatarImage src={metadata?.picture} alt={displayName} />
                       <AvatarFallback>
@@ -142,21 +144,22 @@ export function Navigation() {
                     </Avatar>
                   </Button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent className="w-56" align="end">
+                <DropdownMenuContent className="w-64 max-w-[calc(100vw-1rem)]" align="end">
                   <div className="flex items-center justify-start gap-2 p-2">
-                    <Avatar className="h-8 w-8">
+                    <Avatar className="h-8 w-8 shrink-0">
                       <AvatarImage src={metadata?.picture} alt={displayName} />
                       <AvatarFallback>
                         {displayName.slice(0, 2).toUpperCase()}
                       </AvatarFallback>
                     </Avatar>
-                    <div className="flex flex-col space-y-1">
-                      <p className="text-sm font-medium leading-none">{displayName}</p>
+                    <div className="flex min-w-0 flex-col space-y-1">
+                      <p className="truncate text-sm font-medium leading-none">{displayName}</p>
                       <p className="text-xs leading-none text-muted-foreground">
-                        {user.pubkey.slice(0, 8)}...
+                        {shortNpub(user.pubkey)}
                       </p>
                     </div>
                   </div>
+                  <CopyNpubMenuItem pubkey={user.pubkey} />
                   <DropdownMenuSeparator />
                   <DropdownMenuItem asChild>
                     <Link to={`/profile/${user.pubkey}`} className="flex items-center gap-2">

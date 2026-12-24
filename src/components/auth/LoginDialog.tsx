@@ -5,7 +5,7 @@ import React, { useRef, useState, useEffect } from 'react';
 import { Shield, Upload, AlertTriangle, UserPlus, KeyRound, Sparkles, Cloud } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Dialog, DialogContent, DialogHeader, DialogDescription } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogHeader, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { useLoginActions } from '@/hooks/useLoginActions';
@@ -69,8 +69,6 @@ const LoginDialog: React.FC<LoginDialogProps> = ({ isOpen, onClose, onLogin, onS
       onClose();
     } catch (e: unknown) {
       const error = e as Error;
-      console.error('Bunker login failed:', error);
-      console.error('Nsec login failed:', error);
       console.error('Extension login failed:', error);
       setErrors(prev => ({
         ...prev,
@@ -99,16 +97,18 @@ const LoginDialog: React.FC<LoginDialogProps> = ({ isOpen, onClose, onLogin, onS
   };
 
   const handleKeyLogin = () => {
-    if (!nsec.trim()) {
+    // Pasted keys often carry a space or line break; treat them like an imported file.
+    const key = nsec.trim();
+    if (!key) {
       setErrors(prev => ({ ...prev, nsec: 'Please enter your secret key' }));
       return;
     }
 
-    if (!validateNsec(nsec)) {
+    if (!validateNsec(key)) {
       setErrors(prev => ({ ...prev, nsec: 'Invalid secret key format. Must be a valid nsec starting with nsec1.' }));
       return;
     }
-    executeLogin(nsec);
+    executeLogin(key);
   };
 
   const handleBunkerLogin = async () => {
@@ -185,46 +185,12 @@ const LoginDialog: React.FC<LoginDialogProps> = ({ isOpen, onClose, onLogin, onS
         className={cn("max-w-[95vw] sm:max-w-md max-h-[90vh] max-h-[90dvh] p-0 overflow-hidden rounded-2xl overflow-y-scroll")}
       >
         <DialogHeader className={cn('px-6 pt-6 pb-1 relative')}>
-
+            <DialogTitle className="text-center text-lg font-semibold">Log in</DialogTitle>
             <DialogDescription className="text-center">
-              Sign up or log in to continue
+              Already have an account? Log in with its key to keep your tribes and RSVPs.
             </DialogDescription>
         </DialogHeader>
         <div className='px-6 pt-2 pb-4 space-y-4 overflow-y-auto flex-1'>
-          {/* Prominent Sign Up Section */}
-          <div className='relative p-4 rounded-2xl bg-gradient-to-br from-blue-50 to-indigo-100 dark:from-blue-950/50 dark:to-indigo-950/50 border border-blue-200 dark:border-blue-800 overflow-hidden'>
-            <div className='relative z-10 text-center space-y-3'>
-              <div className='flex justify-center items-center gap-2 mb-2'>
-                <Sparkles className='w-5 h-5 text-blue-600' />
-                <span className='font-semibold text-blue-800 dark:text-blue-200'>
-                  New to Nostr?
-                </span>
-              </div>
-              <p className='text-sm text-blue-700 dark:text-blue-300'>
-                Create a new account to get started. It's free and open.
-              </p>
-              <Button
-                onClick={handleSignupClick}
-                className='w-full rounded-full py-3 text-base font-semibold bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 transform transition-all duration-200 hover:scale-105 shadow-lg border-0'
-              >
-                <UserPlus className='w-4 h-4 mr-2' />
-                <span>Sign Up</span>
-              </Button>
-            </div>
-          </div>
-
-          {/* Divider */}
-          <div className='relative'>
-            <div className='absolute inset-0 flex items-center'>
-              <div className='w-full border-t border-gray-300 dark:border-gray-600'></div>
-            </div>
-            <div className='relative flex justify-center text-sm'>
-              <span className='px-3 bg-background text-muted-foreground'>
-                <span>Or log in</span>
-              </span>
-            </div>
-          </div>
-
           {/* Login Methods */}
           <Tabs defaultValue={defaultTab} className="w-full">
             <TabsList className="grid w-full grid-cols-3 bg-muted/80 rounded-lg mb-4">
@@ -367,6 +333,41 @@ const LoginDialog: React.FC<LoginDialogProps> = ({ isOpen, onClose, onLogin, onS
               </div>
             </TabsContent>
           </Tabs>
+
+          {/* Divider */}
+          <div className='relative'>
+            <div className='absolute inset-0 flex items-center'>
+              <div className='w-full border-t border-gray-300 dark:border-gray-600'></div>
+            </div>
+            <div className='relative flex justify-center text-sm'>
+              <span className='px-3 bg-background text-muted-foreground'>
+                <span>New here?</span>
+              </span>
+            </div>
+          </div>
+
+          {/* Sign up comes after logging in: it makes a different account, not a way back into one. */}
+          <div className='relative p-4 rounded-2xl bg-gradient-to-br from-blue-50 to-indigo-100 dark:from-blue-950/50 dark:to-indigo-950/50 border border-blue-200 dark:border-blue-800 overflow-hidden'>
+            <div className='relative z-10 text-center space-y-3'>
+              <div className='flex justify-center items-center gap-2 mb-2'>
+                <Sparkles className='w-5 h-5 text-blue-600' />
+                <span className='font-semibold text-blue-800 dark:text-blue-200'>
+                  New to Nostr?
+                </span>
+              </div>
+              <p className='text-sm text-blue-700 dark:text-blue-300'>
+                This generates a brand-new key: a different account from any you already have,
+                with none of its tribes or RSVPs. If you have an account, log in with its key above.
+              </p>
+              <Button
+                onClick={handleSignupClick}
+                className='w-full rounded-full py-3 text-base font-semibold bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 transform transition-all duration-200 hover:scale-105 shadow-lg border-0'
+              >
+                <UserPlus className='w-4 h-4 mr-2' />
+                <span>Create a new account</span>
+              </Button>
+            </div>
+          </div>
         </div>
       </DialogContent>
     </Dialog>

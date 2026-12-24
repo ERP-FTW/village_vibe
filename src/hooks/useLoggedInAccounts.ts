@@ -35,16 +35,18 @@ export function useLoggedInAccounts() {
     retry: 3,
   });
 
+  // Accounts are the saved logins, identified by their key. A profile is added when it
+  // has loaded, so the list never depends on a relay read succeeding.
+  const account = ({ id, pubkey }: { id: string; pubkey: string }): Account => {
+    const author = authors.find((a) => a.id === id);
+    return { metadata: {}, ...author, id, pubkey };
+  };
+
   // Current user is the first login
-  const currentUser: Account | undefined = (() => {
-    const login = logins[0];
-    if (!login) return undefined;
-    const author = authors.find((a) => a.id === login.id);
-    return { metadata: {}, ...author, id: login.id, pubkey: login.pubkey };
-  })();
+  const currentUser: Account | undefined = logins[0] ? account(logins[0]) : undefined;
 
   // Other users are all logins except the current one
-  const otherUsers = (authors || []).slice(1) as Account[];
+  const otherUsers = logins.slice(1).map(account);
 
   return {
     authors,

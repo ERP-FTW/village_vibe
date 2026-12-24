@@ -14,6 +14,7 @@ import { EventView } from '@/components/events/EventView';
 import { useCurrentUser } from '@/hooks/useCurrentUser';
 import { newTribeTags } from '@/lib/tribes';
 import { tribeLinkTags } from '@/lib/contentTags';
+import { shortNpub } from '@/lib/npub';
 
 /**
  * Logging in must make that account the active one.
@@ -205,11 +206,9 @@ describe('logging in activates the account that was logged into', () => {
     await expectActive(A);
     await waitFor(() => expect(savedLoginIds(STORAGE_KEY)).toEqual([`nsec:${A.pubkey}`, `nsec:${B.pubkey}`]));
 
-    // Manual switching is unchanged: the other saved account is one tap away.
+    // Manual switching is unchanged: the other saved account is one tap away, named by its key.
     const menu = await openAccountMenu();
-    const others = within(menu).getAllByRole('menuitem').filter(item => /Eric/.test(item.textContent ?? ''));
-    expect(others).toHaveLength(1);
-    await user.click(others[0]);
+    await user.click(await within(menu).findByRole('menuitem', { name: new RegExp(shortNpub(B.pubkey)) }));
     await expectActive(B);
     expect(savedLoginIds(STORAGE_KEY)).toEqual([`nsec:${B.pubkey}`, `nsec:${A.pubkey}`]);
     await waitFor(() => expect(joinButton()).toBeInTheDocument());
@@ -307,7 +306,7 @@ describe('logging in activates the account that was logged into', () => {
     await expectActive(B);
 
     const login = await openLoginDialog();
-    await user.click(within(login).getByRole('button', { name: /sign up|create a new account/i }));
+    await user.click(within(login).getByRole('button', { name: 'Create a new account' }));
     await user.click(await screen.findByRole('button', { name: /get started/i }));
     await user.click(await screen.findByRole('button', { name: /generate my secret key/i }));
     await user.click(await screen.findByRole('button', { name: /download as file/i }, { timeout: 5000 }));
@@ -370,7 +369,7 @@ describe('what already worked keeps working', () => {
     expect((await rsvpGoing()).pubkey).toBe(A.pubkey);
 
     const menu = await openAccountMenu();
-    await user.click(within(menu).getAllByRole('menuitem').find(item => /Eric/.test(item.textContent ?? ''))!);
+    await user.click(await within(menu).findByRole('menuitem', { name: new RegExp(shortNpub(B.pubkey)) }));
     await expectActive(B);
     // Same name, different key: no admin rights, and A's answer is not B's.
     await waitFor(() => expect(screen.queryByRole('tab', { name: /admin/i })).not.toBeInTheDocument());

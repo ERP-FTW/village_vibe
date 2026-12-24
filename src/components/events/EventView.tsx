@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { useEvent, useEventRSVPs, useUserRSVP, useEventAttendance } from "@/hooks/useEvents";
 import { useCurrentUser } from "@/hooks/useCurrentUser";
 import { EventHeader } from "./EventHeader";
@@ -8,17 +8,19 @@ import { EventCheckIn } from "./EventCheckIn";
 import { AttendeeCheckIn } from "./AttendeeCheckIn";
 import { EventDiscussion } from "./EventDiscussion";
 import { EventCoordinationTabs } from "./EventCoordinationTabs";
-import { useCoordinationTrust } from "@/hooks/useEventCoordination";
+import { useCoordinationTrust, useEventCoordinationSummary, type EventCoordinationSummary } from "@/hooks/useEventCoordination";
 import { useEventAccess } from "@/hooks/useEventAccess";
 import type { EventVisibility } from "@/lib/eventVisibility";
 import type { NostrEvent } from "@nostrify/nostrify";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { RelaySelector } from "@/components/RelaySelector";
 import { LoginArea } from "@/components/auth/LoginArea";
-import { Users, QrCode, Trophy, MessageCircle, ClipboardList, Lock } from "lucide-react";
+import { Users, QrCode, Trophy, MessageCircle, ClipboardList, Lock, ChevronDown } from "lucide-react";
 
 interface EventViewProps {
   eventId: string;
@@ -176,16 +178,17 @@ function EventDetails({ event, eventId }: { event: NostrEvent; eventId: string }
       {/* The one RSVP control on the page, first after the header at every width. */}
       <EventRSVP event={event} eventId={eventId} />
 
+      {/* On its own, so that nothing coordination does (loading, failing) holds up RSVP. */}
+      <ErrorBoundary fallback={<p className="rounded-lg border p-4 text-sm text-muted-foreground">Coordination could not be shown.</p>}>
+        <EventCoordinationSection event={event} isHost={isHost} />
+      </ErrorBoundary>
+
       <Tabs defaultValue="attendees" className="space-y-6">
         <div className="-mx-4 overflow-x-auto px-4 sm:mx-0 sm:px-0">
           <TabsList>
             <TabsTrigger value="attendees" className="flex items-center gap-2">
               <Users className="h-4 w-4" />
               Attendees
-            </TabsTrigger>
-            <TabsTrigger value="coordination" className="flex items-center gap-2">
-              <ClipboardList className="h-4 w-4" />
-              Coordination
             </TabsTrigger>
             <TabsTrigger value="discussion" className="flex items-center gap-2">
               <MessageCircle className="h-4 w-4" />
@@ -223,10 +226,6 @@ function EventDetails({ event, eventId }: { event: NostrEvent; eventId: string }
           </div>
         </TabsContent>
 
-        <TabsContent value="coordination">
-          <EventCoordinationSection event={event} isHost={isHost} />
-        </TabsContent>
-
         {isHost && (
           <TabsContent value="checkin">
             <EventCheckIn eventId={eventId} event={event} />
@@ -251,15 +250,59 @@ function EventDetails({ event, eventId }: { event: NostrEvent; eventId: string }
   );
 }
 
-/** Coordination tabs; tribe moderators can manage alongside the organizer. */
+/** What is still open, in a few words: "2 open roles · 3 items needed". */
+function coordinationCounts(summary: EventCoordinationSummary): string {
+  const counts: string[] = [];
+  const { open } = summary.roles;
+  const { needed } = summary.items;
+  if (open > 0) counts.push(`${open} open ${open === 1 ? 'role' : 'roles'}`);
+  if (needed > 0) counts.push(`${needed} ${needed === 1 ? 'item' : 'items'} needed`);
+  if (counts.length > 0) return counts.join(' · ');
+  const planned = summary.roles.total + summary.items.total + summary.actions.total + summary.outcomes.total;
+  return planned > 0 ? 'Roles and items are covered' : 'Nothing planned yet';
+}
+
+/**
+ * Coordination as one row, closed until asked for. The row's counts come from the same
+ * batched read the tabs use, so opening it fetches nothing more, and the tabs (the only
+ * copy of the controls) exist only while it is open. Tribe moderators can manage alongside
+ * the organizer.
+ */
 function EventCoordinationSection({ event, isHost }: { event: NostrEvent; isHost: boolean }) {
   const { user } = useCurrentUser();
   const trusted = useCoordinationTrust(event);
+  const { summary, isLoading, isError, isFetching, refetch } = useEventCoordinationSummary(event);
+  const [open, setOpen] = useState(false);
+
+  const status = summary
+    ? coordinationCounts(summary)
+    : isLoading ? 'Loading…' : isError ? 'Could not load' : '';
+
   return (
-    <EventCoordinationTabs
-      event={event}
-      isOrganizer={isHost}
-      isModerator={!!user && !isHost && trusted.has(user.pubkey)}
-    />
+    <Collapsible open={open} onOpenChange={setOpen} className="rounded-lg border bg-card text-card-foreground">
+      <CollapsibleTrigger className="flex w-full items-center gap-3 rounded-lg p-4 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        <ClipboardList className="h-5 w-5 shrink-0" aria-hidden="true" />
+        <span className="min-w-0 flex-1">
+          <span className="block font-semibold">Coordination</span>
+          {status && <span className="block text-sm text-muted-foreground">{status}</span>}
+        </span>
+        <ChevronDown className={`h-5 w-5 shrink-0 transition-transform ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
+      </CollapsibleTrigger>
+      <CollapsibleContent className="space-y-4 border-t p-4">
+        {isError && !summary && (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-sm" role="alert">
+            <span className="text-muted-foreground">The roles, items and tasks did not load.</span>
+            <Button variant="outline" size="sm" onClick={() => refetch()} disabled={isFetching}>
+              Retry
+            </Button>
+          </div>
+        )}
+        <EventCoordinationTabs
+          event={event}
+          isOrganizer={isHost}
+          isModerator={!!user && !isHost && trusted.has(user.pubkey)}
+        />
+      </CollapsibleContent>
+    </Collapsible>
   );
 }

@@ -27,11 +27,11 @@ export function EventCoordinationTabs({ event, isOrganizer, isModerator }: Event
       <TabsList className="grid w-full grid-cols-5">
         <TabsTrigger value="overview" className="flex items-center gap-2">
           <Info className="h-4 w-4" />
-          <span className="hidden sm:inline">Overview</span>
+          <span className="sr-only sm:not-sr-only">Overview</span>
         </TabsTrigger>
         <TabsTrigger value="roles" className="flex items-center gap-2">
           <Users className="h-4 w-4" />
-          <span className="hidden sm:inline">Roles</span>
+          <span className="sr-only sm:not-sr-only">Roles</span>
           {!isLoading && summary && summary.roles.open > 0 && (
             <Badge variant="secondary" className="ml-1">
               {summary.roles.open}
@@ -40,7 +40,7 @@ export function EventCoordinationTabs({ event, isOrganizer, isModerator }: Event
         </TabsTrigger>
         <TabsTrigger value="items" className="flex items-center gap-2">
           <Package className="h-4 w-4" />
-          <span className="hidden sm:inline">Items</span>
+          <span className="sr-only sm:not-sr-only">Items</span>
           {!isLoading && summary && summary.items.needed > 0 && (
             <Badge variant="secondary" className="ml-1">
               {summary.items.needed}
@@ -49,7 +49,7 @@ export function EventCoordinationTabs({ event, isOrganizer, isModerator }: Event
         </TabsTrigger>
         <TabsTrigger value="actions" className="flex items-center gap-2">
           <ListChecks className="h-4 w-4" />
-          <span className="hidden sm:inline">Tasks</span>
+          <span className="sr-only sm:not-sr-only">Tasks</span>
           {!isLoading && summary && summary.actions.pending > 0 && (
             <Badge variant="secondary" className="ml-1">
               {summary.actions.pending}
@@ -58,7 +58,7 @@ export function EventCoordinationTabs({ event, isOrganizer, isModerator }: Event
         </TabsTrigger>
         <TabsTrigger value="outcomes" className="flex items-center gap-2">
           <Trophy className="h-4 w-4" />
-          <span className="hidden sm:inline">Outcomes</span>
+          <span className="sr-only sm:not-sr-only">Outcomes</span>
           {!isLoading && summary && summary.outcomes.total > 0 && (
             <Badge variant="secondary" className="ml-1">
               {summary.outcomes.total}

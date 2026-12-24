@@ -12,8 +12,9 @@ import { toast } from '@/hooks/useToast';
 import { useLoginActions } from '@/hooks/useLoginActions';
 import { useNostrPublish } from '@/hooks/useNostrPublish';
 import { useUploadFile } from '@/hooks/useUploadFile';
-import { generateSecretKey, nip19 } from 'nostr-tools';
+import { generateSecretKey, getPublicKey, nip19 } from 'nostr-tools';
 import { cn } from '@/lib/utils';
+import { keyBackupFilename } from '@/lib/keyFilename';
 
 interface SignupDialogProps {
   isOpen: boolean;
@@ -21,14 +22,12 @@ interface SignupDialogProps {
   onComplete?: () => void;
 }
 
-const sanitizeFilename = (filename: string) => {
-  return filename.replace(/[^a-z0-9_.-]/gi, '_');
-}
-
 const SignupDialog: React.FC<SignupDialogProps> = ({ isOpen, onClose, onComplete }) => {
   const [step, setStep] = useState<'welcome' | 'generate' | 'download' | 'profile' | 'done'>('welcome');
   const [isLoading, setIsLoading] = useState(false);
   const [nsec, setNsec] = useState('');
+  // The public key of the generated account, for naming its backup file when no name is given.
+  const [pubkey, setPubkey] = useState('');
   const [showSparkles, setShowSparkles] = useState(false);
   const [keySecured, setKeySecured] = useState<'none' | 'downloaded'>('none');
   const [profileData, setProfileData] = useState({
@@ -40,6 +39,9 @@ const SignupDialog: React.FC<SignupDialogProps> = ({ isOpen, onClose, onComplete
   const { mutateAsync: publishEvent, isPending: isPublishing } = useNostrPublish();
   const { mutateAsync: uploadFile, isPending: isUploading } = useUploadFile();
   const avatarFileInputRef = useRef<HTMLInputElement>(null);
+
+  // One name for the backup file, shown in the hint and used for the download.
+  const keyFilename = keyBackupFilename(profileData.name, pubkey);
 
   // Generate a proper nsec key using nostr-tools
   const generateKey = () => {
@@ -54,6 +56,7 @@ const SignupDialog: React.FC<SignupDialogProps> = ({ isOpen, onClose, onComplete
 
         // Convert to nsec format
         setNsec(nip19.nsecEncode(sk));
+        setPubkey(getPublicKey(sk));
         setStep('download');
 
         toast({
@@ -79,13 +82,10 @@ const SignupDialog: React.FC<SignupDialogProps> = ({ isOpen, onClose, onComplete
       const blob = new Blob([nsec], { type: 'text/plain; charset=utf-8' });
       const url = globalThis.URL.createObjectURL(blob);
 
-      // Sanitize filename
-      const filename = sanitizeFilename('nostr-nsec-key.txt');
-
       // Create a temporary link element and trigger download
       const a = document.createElement('a');
       a.href = url;
-      a.download = filename;
+      a.download = keyFilename;
       a.style.display = 'none';
       document.body.appendChild(a);
       a.click();
@@ -275,6 +275,7 @@ const SignupDialog: React.FC<SignupDialogProps> = ({ isOpen, onClose, onComplete
       setStep('welcome');
       setIsLoading(false);
       setNsec('');
+      setPubkey('');
       setShowSparkles(false);
       setKeySecured('none');
       setProfileData({ name: '', about: '', picture: '' });
@@ -470,6 +471,24 @@ const SignupDialog: React.FC<SignupDialogProps> = ({ isOpen, onClose, onComplete
               {/* Security options */}
               <div className='space-y-3'>
 
+                {/* Asked before the download so the file can carry the name. Optional, and
+                    not published here: it is carried to the profile step, where it can be changed. */}
+                <div className='space-y-1 text-left'>
+                  <label htmlFor='signup-username' className='text-sm font-medium'>
+                    Username (optional)
+                  </label>
+                  <Input
+                    id='signup-username'
+                    value={profileData.name}
+                    onChange={(e) => setProfileData(prev => ({ ...prev, name: e.target.value }))}
+                    placeholder='Your name'
+                    className='rounded-lg'
+                    autoComplete='off'
+                  />
+                  <p className='text-xs text-muted-foreground'>
+                    Names your key file, so you can tell it from other keys. You can change it on the next step; nothing is published yet.
+                  </p>
+                </div>
 
                 <div className='grid grid-cols-1 gap-2'>
                   {/* Download Option */}
@@ -500,8 +519,8 @@ const SignupDialog: React.FC<SignupDialogProps> = ({ isOpen, onClose, onComplete
                              <div className='font-medium text-sm'>
                                Download as File
                              </div>
-                             <div className='text-xs text-muted-foreground'>
-                               Save as nostr-nsec-key.txt file
+                             <div className='text-xs text-muted-foreground break-all whitespace-normal'>
+                               Save as {keyFilename}
                              </div>
                           </div>
                           {keySecured === 'downloaded' && (

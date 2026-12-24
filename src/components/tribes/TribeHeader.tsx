@@ -1,5 +1,6 @@
 import type { NostrEvent } from "@nostrify/nostrify";
-import { isTribeCreator } from "@/lib/tribes";
+import { isTribeCreator, tribeMembers, tribeRoleLabel } from "@/lib/tribes";
+import { useTribesCardStatuses } from "@/hooks/useTribes";
 import { useAuthor } from "@/hooks/useAuthor";
 import { useCurrentUser } from "@/hooks/useCurrentUser";
 import { useJoinTribe } from "@/hooks/useTribesActions";
@@ -10,7 +11,7 @@ import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { MapPin, Users, Calendar, Shield, UserPlus, Share2, Loader2, Settings } from "lucide-react";
+import { MapPin, Users, Calendar, Shield, UserPlus, Share2, Loader2, Settings, Clock, RefreshCw, X } from "lucide-react";
 
 interface TribeHeaderProps {
   tribe: NostrEvent;
@@ -19,7 +20,9 @@ interface TribeHeaderProps {
 export function TribeHeader({ tribe }: TribeHeaderProps) {
   const { user } = useCurrentUser();
   const author = useAuthor(tribe.pubkey);
-  const { joinTribe, isPending: isJoining } = useJoinTribe();
+  const { joinTribe, isPending: isJoining, hasRequested } = useJoinTribe();
+  // The same batched status read the tribe lists use, here for this one tribe.
+  const { statusOf, retry: retryStatus } = useTribesCardStatuses([tribe], user?.pubkey);
 
   const dTag = tribe.tags.find(([name]) => name === 'd')?.[1] || '';
   const nameTag = tribe.tags.find(([name]) => name === 'name')?.[1];
@@ -29,19 +32,22 @@ export function TribeHeader({ tribe }: TribeHeaderProps) {
 
   const tribeName = nameTag || dTag;
 
-  // Count members and roles
-  const members = tribe.tags.filter(([name]) => name === 'p');
-  const admins = members.filter(([, , , role]) => role === 'admin');
-  const _moderators = members.filter(([, , , role]) => role === 'moderator');
+  // Members and roles, one entry per person (the creator counts even without a `p` tag)
+  const members = tribeMembers(tribe);
+  const adminCount = [...members.values()].filter(role => role === 'admin').length;
 
   // Check visibility and access
   const isPublic = tribe.tags.some(([name]) => name === 'public');
   const isOpen = tribe.tags.some(([name]) => name === 'open');
 
-  // Check if user is already a member
-  const isMember = user && members.some(([, pubkey]) => pubkey === user.pubkey);
-  const isCreator = user?.pubkey === tribe.pubkey;
-  const isAdmin = isTribeCreator(tribe, user?.pubkey);
+  // The viewer's own role, if they are a member. Only the creator's key can change the
+  // definition, so only the creator is offered Edit.
+  const roleLabel = tribeRoleLabel(tribe, user?.pubkey);
+  const isCreator = isTribeCreator(tribe, user?.pubkey);
+
+  const requestStatus = statusOf(tribe);
+  const hasBeenRejected = requestStatus === 'rejected';
+  const hasExistingRequest = !hasBeenRejected && (requestStatus === 'pending' || hasRequested(tribe));
 
   return (
     <Card>
@@ -75,25 +81,19 @@ export function TribeHeader({ tribe }: TribeHeaderProps) {
                   {descriptionTag}
                 </p>
               )}
-
-              {descriptionTag && (
-                <p className="text-lg text-muted-foreground">
-                  {descriptionTag}
-                </p>
-              )}
             </div>
 
             {/* Stats */}
             <div className="flex flex-wrap gap-6 justify-center md:justify-start text-sm text-muted-foreground">
               <div className="flex items-center gap-2">
                 <Users className="h-4 w-4" />
-                <span>{members.length} members</span>
+                <span>{members.size} {members.size === 1 ? 'member' : 'members'}</span>
               </div>
 
-              {admins.length > 0 && (
+              {adminCount > 0 && (
                 <div className="flex items-center gap-2">
                   <Shield className="h-4 w-4" />
-                  <span>{admins.length} admin{admins.length !== 1 ? 's' : ''}</span>
+                  <span>{adminCount} admin{adminCount !== 1 ? 's' : ''}</span>
                 </div>
               )}
 
@@ -129,39 +129,63 @@ export function TribeHeader({ tribe }: TribeHeaderProps) {
 
           {/* Action Buttons */}
           <div className="flex flex-col gap-2 min-w-32">
-            {user ? (
-              isMember || isCreator ? (
-                <Button disabled variant="outline">
-                  <Users className="h-4 w-4 mr-2" />
-                  {isCreator ? 'Your Tribe' : 'Member'}
-                </Button>
-              ) : (
-                <Button
-                  onClick={() => joinTribe(tribe)}
-                  disabled={isJoining}
-                  className="w-full"
-                >
-                  {isJoining ? (
-                    <>
-                      <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                      Joining...
-                    </>
-                  ) : (
-                    <>
-                      <UserPlus className="h-4 w-4 mr-2" />
-                      {isOpen ? 'Join Tribe' : 'Request to Join'}
-                    </>
-                  )}
-                </Button>
-              )
-            ) : (
+            {!user ? (
               <Button disabled variant="outline">
                 <UserPlus className="h-4 w-4 mr-2" />
                 Login to Join
               </Button>
+            ) : roleLabel ? (
+              <div className="rounded-md border px-3 py-2 text-center text-sm">
+                <span className="text-muted-foreground">Your role: </span>
+                <span className="font-medium">{roleLabel}</span>
+              </div>
+            ) : hasBeenRejected ? (
+              <div className="space-y-1">
+                <Button disabled variant="destructive" className="w-full">
+                  <X className="h-4 w-4 mr-2" />
+                  Request rejected
+                </Button>
+                <p className="text-xs text-muted-foreground md:max-w-48">The tribe creator can still approve it.</p>
+              </div>
+            ) : hasExistingRequest ? (
+              <Button disabled variant="secondary" className="w-full">
+                <Clock className="h-4 w-4 mr-2" />
+                Request pending
+              </Button>
+            ) : requestStatus === 'checking' ? (
+              <Button disabled variant="outline" className="w-full">
+                <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                Checking…
+              </Button>
+            ) : requestStatus === 'unknown' ? (
+              <div className="space-y-1">
+                <Button variant="outline" className="w-full" onClick={retryStatus}>
+                  <RefreshCw className="h-4 w-4 mr-2" />
+                  Retry
+                </Button>
+                <p className="text-xs text-muted-foreground md:max-w-48">Could not check whether you already asked to join.</p>
+              </div>
+            ) : (
+              <Button
+                onClick={() => joinTribe(tribe)}
+                disabled={isJoining}
+                className="w-full"
+              >
+                {isJoining ? (
+                  <>
+                    <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                    Joining...
+                  </>
+                ) : (
+                  <>
+                    <UserPlus className="h-4 w-4 mr-2" />
+                    {isOpen ? 'Join Tribe' : 'Request to Join'}
+                  </>
+                )}
+              </Button>
             )}
 
-            {isAdmin && (
+            {isCreator && (
               <EditTribeDialog tribe={tribe}>
                 <Button variant="outline" size="sm">
                   <Settings className="h-4 w-4 mr-2" />

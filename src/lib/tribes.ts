@@ -52,6 +52,22 @@ export function isTribeModerator(tribe: NostrEvent, pubkey: string | undefined):
   return role === 'admin' || role === 'moderator';
 }
 
+/**
+ * How a person's standing in a tribe is named to them, or undefined for a non-member.
+ * The creator is named apart from other admins: only the creator's key can change the
+ * definition (edit it, or approve and remove members).
+ */
+export function tribeRoleLabel(tribe: NostrEvent, pubkey: string | undefined): string | undefined {
+  if (isTribeCreator(tribe, pubkey)) return 'Creator';
+  switch (tribeRoleOf(tribe, pubkey)) {
+    case 'admin': return 'Admin';
+    case 'moderator': return 'Moderator';
+    case 'event_creator': return 'Event creator';
+    case 'member': return 'Member';
+    default: return undefined;
+  }
+}
+
 export function canCreateTribeEvents(tribe: NostrEvent, pubkey: string | undefined): boolean {
   const role = tribeRoleOf(tribe, pubkey);
   return role === 'admin' || role === 'moderator' || role === 'event_creator';
@@ -137,4 +153,100 @@ export function newTribeTags(input: {
   tags.push([input.listed ? 'public' : 'private']);
   tags.push([input.open ? 'open' : 'closed']);
   return tags;
+}
+
+export const JOIN_REQUEST_KIND = 9021;
+export const JOIN_REJECTION_KIND = 9022;
+
+function groupTag(event: NostrEvent): string | undefined {
+  return event.tags.find(([name]) => name === 'h')?.[1];
+}
+
+/** Newer first; the lower id wins a tie, so every reader picks the same event. */
+function isNewer(candidate: NostrEvent, current: NostrEvent | undefined): boolean {
+  return !current
+    || candidate.created_at > current.created_at
+    || (candidate.created_at === current.created_at && candidate.id < current.id);
+}
+
+/**
+ * Rejections of join requests that count for `tribe`: kind 9022 events for this tribe that
+ * one of its current moderators signed. Anyone can publish a 9022, so the rest are ignored.
+ * Returns the newest one per rejected pubkey.
+ */
+export function authorizedRejections(tribe: NostrEvent, events: NostrEvent[]): Map<string, NostrEvent> {
+  const tribeId = tribeIdOf(tribe);
+  const moderators = new Set(tribeModerators(tribe));
+  const rejections = new Map<string, NostrEvent>();
+  for (const event of events) {
+    if (event.kind !== JOIN_REJECTION_KIND || groupTag(event) !== tribeId || !moderators.has(event.pubkey)) continue;
+    const rejected = event.tags.find(([name]) => name === 'p')?.[1];
+    if (rejected && isNewer(event, rejections.get(rejected))) rejections.set(rejected, event);
+  }
+  return rejections;
+}
+
+/** A person whose join request a moderator rejected and who is not a member now. */
+export interface RejectedApplicant {
+  pubkey: string;
+  rejection: NostrEvent;
+  /** Their latest join request, when the relays still returned it. */
+  request?: NostrEvent;
+}
+
+/**
+ * The join requests of a tribe, sorted for its admin panel from the kind 9021 and 9022
+ * events read for it and the tribe definition as it is now:
+ * - `pending`: the latest request of each person who is not a member and was not rejected;
+ * - `rejected`: people with an authorized rejection who are not members. `self` (the
+ *   viewer) is left out: nobody approves themselves.
+ * Current membership always wins: a member appears in neither list.
+ */
+export function joinRequestQueue(tribe: NostrEvent, events: NostrEvent[], self?: string): {
+  pending: NostrEvent[];
+  rejected: RejectedApplicant[];
+} {
+  const tribeId = tribeIdOf(tribe);
+  const members = tribeMembers(tribe);
+  const rejections = authorizedRejections(tribe, events);
+
+  const requests = new Map<string, NostrEvent>();
+  for (const event of events) {
+    if (event.kind !== JOIN_REQUEST_KIND || groupTag(event) !== tribeId) continue;
+    if (isNewer(event, requests.get(event.pubkey))) requests.set(event.pubkey, event);
+  }
+
+  const pending = [...requests.values()]
+    .filter(request => !members.has(request.pubkey) && !rejections.has(request.pubkey))
+    .sort((a, b) => b.created_at - a.created_at);
+  const rejected = [...rejections]
+    .filter(([pubkey]) => !members.has(pubkey) && pubkey !== self)
+    .map(([pubkey, rejection]) => ({ pubkey, rejection, request: requests.get(pubkey) }))
+    .sort((a, b) => b.rejection.created_at - a.rejection.created_at);
+  return { pending, rejected };
+}
+
+/** Where one person's request to join a tribe stands. Members are `none`: they need none. */
+export type TribeRequestStatus = 'none' | 'pending' | 'rejected';
+
+/**
+ * The status of `pubkey`'s join request for each of `tribes`, from that person's own
+ * requests and the rejections naming them. Membership outranks an old request or
+ * rejection; an authorized rejection outranks a request.
+ */
+export function tribeRequestStatuses(tribes: NostrEvent[], events: NostrEvent[], pubkey: string): Map<string, TribeRequestStatus> {
+  const statuses = new Map<string, TribeRequestStatus>();
+  for (const tribe of tribes) {
+    const tribeId = tribeIdOf(tribe);
+    if (tribeRoleOf(tribe, pubkey)) {
+      statuses.set(tribeId, 'none');
+    } else if (authorizedRejections(tribe, events).has(pubkey)) {
+      statuses.set(tribeId, 'rejected');
+    } else if (events.some(event => event.kind === JOIN_REQUEST_KIND && event.pubkey === pubkey && groupTag(event) === tribeId)) {
+      statuses.set(tribeId, 'pending');
+    } else {
+      statuses.set(tribeId, 'none');
+    }
+  }
+  return statuses;
 }

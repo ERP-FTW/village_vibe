@@ -1,14 +1,21 @@
 import { useNostr } from '@nostrify/react';
 import { queryOptions, useQuery } from '@tanstack/react-query';
+import { useMemo } from 'react';
 import type { NostrEvent, NStore } from '@nostrify/nostrify';
-import { tribeIdOf, tribeMembers, tribeModerators } from '@/lib/tribes';
+import {
+  JOIN_REJECTION_KIND, JOIN_REQUEST_KIND, tribeIdOf, tribeMembers, tribeRequestStatuses, tribeRoleOf,
+  type TribeRequestStatus,
+} from '@/lib/tribes';
+import { tribesById } from '@/lib/eventVisibility';
 
-export type TribeRequestStatus = 'none' | 'pending' | 'rejected';
+export type { TribeRequestStatus };
 
-export interface TribeCardStatus {
-  tribeId: string;
-  requestStatus: TribeRequestStatus;
-}
+/**
+ * What a tribe card shows for the viewer's join request. Besides the three known statuses:
+ * `checking` while the requests are being read, and `unknown` when that read failed.
+ * Neither is the same as having no request, so neither offers Join.
+ */
+export type TribeCardRequestState = TribeRequestStatus | 'checking' | 'unknown';
 
 // Hook to get tribes (communities) that the user belongs to
 export function useMyTribes(pubkey?: string) {
@@ -21,16 +28,18 @@ export function useMyTribes(pubkey?: string) {
 
       const { signal } = c;
 
-      // Query for community definitions where user is a moderator/member
+      // One request for the tribes that list this key as a member and the tribes it
+      // created. A creator is a member of their own tribe even when the definition
+      // carries no `p` tag for them, which the `#p` filter alone would miss.
       const events = await nostr.query([
-        {
-          kinds: [34550], // Community Definition (NIP-72)
-          '#p': [pubkey],
-          limit: 50,
-        }
+        { kinds: [34550], '#p': [pubkey], limit: 50 },
+        { kinds: [34550], authors: [pubkey], limit: 50 },
       ], { signal });
 
-      return events;
+      // One entry per tribe address (creator and d tag together), newest definition kept.
+      return [...tribesById(events.filter(validateTribeEvent)).values()]
+        .filter(tribe => tribeRoleOf(tribe, pubkey))
+        .sort((a, b) => b.created_at - a.created_at);
     },
     enabled: !!pubkey,
   });
@@ -107,36 +116,34 @@ export function useTribeName(tribeTag?: string, memberPubkey?: string) {
 }
 
 /**
- * Batch-query join-request and rejection status for multiple tribe IDs.
- * Returns a Map<tribeId, TribeRequestStatus> so each TribeCard can read
- * its status without firing any individual queries of its own.
+ * The viewer's join-request status for every tribe on a page, from one batched read, so
+ * no card queries on its own.
+ *
+ * The read fetches the viewer's own requests (9021) and the rejections naming them (9022).
+ * Statuses are derived from those and from the definitions as they are now, so a membership
+ * or moderator change shows without reading the requests again. `statusOf` never reports
+ * `none` while the read is in flight or after it failed; `retry` runs it again.
  */
 export function useTribesCardStatuses(tribes: NostrEvent[], userPubkey?: string) {
   const { nostr } = useNostr();
   const tribeIds = [...new Set(tribes.map(tribeIdOf))].sort();
 
-  return useQuery({
+  const query = useQuery({
     queryKey: ['tribes-card-statuses', tribeIds.join(','), userPubkey],
     queryFn: async (c) => {
-      const result = new Map<string, TribeRequestStatus>();
-      tribeIds.forEach(id => result.set(id, 'none'));
-
-      if (!userPubkey || tribeIds.length === 0) return result;
-
-      // Only the tribe's own moderators can reject a request.
-      const moderators = new Map(tribes.map(tribe => [tribeIdOf(tribe), new Set(tribeModerators(tribe))]));
+      if (!userPubkey || tribeIds.length === 0) return [];
 
       // One request for both join requests (9021) and rejections (9022)
-      const events = await nostr.query(
+      return nostr.query(
         [
           {
-            kinds: [9021], // join requests authored by user
+            kinds: [JOIN_REQUEST_KIND], // join requests authored by user
             authors: [userPubkey],
             '#h': tribeIds,
             limit: 200,
           },
           {
-            kinds: [9022], // rejections targeting user
+            kinds: [JOIN_REJECTION_KIND], // rejections targeting user
             '#p': [userPubkey],
             '#h': tribeIds,
             limit: 200,
@@ -144,23 +151,22 @@ export function useTribesCardStatuses(tribes: NostrEvent[], userPubkey?: string)
         ],
         { signal: c.signal },
       );
-
-      // Mark rejections first (highest priority)
-      events.filter(e => e.kind === 9022).forEach(e => {
-        const h = e.tags.find(([n]) => n === 'h')?.[1];
-        if (h && result.has(h) && moderators.get(h)?.has(e.pubkey)) result.set(h, 'rejected');
-      });
-
-      // Mark pending only if not already rejected
-      events.filter(e => e.kind === 9021).forEach(e => {
-        const h = e.tags.find(([n]) => n === 'h')?.[1];
-        if (h && result.get(h) === 'none') result.set(h, 'pending');
-      });
-
-      return result;
     },
-    enabled: tribeIds.length > 0,
+    enabled: !!userPubkey && tribeIds.length > 0,
   });
+
+  const statuses = useMemo(
+    () => (userPubkey && query.data ? tribeRequestStatuses(tribes, query.data, userPubkey) : undefined),
+    [tribes, query.data, userPubkey],
+  );
+
+  const statusOf = (tribe: NostrEvent): TribeCardRequestState => {
+    if (!userPubkey) return 'none';
+    if (statuses) return statuses.get(tribeIdOf(tribe)) ?? 'none';
+    return query.isError ? 'unknown' : 'checking';
+  };
+
+  return { statusOf, retry: () => { void query.refetch(); }, isError: query.isError && !statuses };
 }
 
 // Validate tribe event structure

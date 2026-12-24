@@ -3,26 +3,29 @@ import type { NostrEvent } from "@nostrify/nostrify";
 import { useCurrentUser } from "@/hooks/useCurrentUser";
 import { useJoinTribe } from "@/hooks/useTribesActions";
 import { useQueryClient } from '@tanstack/react-query';
-import type { TribeRequestStatus } from "@/hooks/useTribes";
+import type { TribeCardRequestState } from "@/hooks/useTribes";
+import { tribeIdOf, tribeMembers, tribeRoleLabel } from "@/lib/tribes";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
-import { Calendar, MapPin, Users, UserPlus, Loader2, Clock, X } from "lucide-react";
+import { Calendar, MapPin, Users, UserPlus, Loader2, Clock, RefreshCw, X } from "lucide-react";
 
 interface TribeCardProps {
   tribe: NostrEvent;
-  /** Pre-computed from the batched useTribesCardStatuses query in MyTribes. */
-  requestStatus: TribeRequestStatus;
+  /** From the page's one batched useTribesCardStatuses read: never a guess while it loads or fails. */
+  requestStatus: TribeCardRequestState;
+  /** Read the statuses again, offered when the read failed. */
+  onRetryStatus?: () => void;
 }
 
-export function TribeCard({ tribe, requestStatus }: TribeCardProps) {
+export function TribeCard({ tribe, requestStatus, onRetryStatus }: TribeCardProps) {
   const { user } = useCurrentUser();
   const queryClient = useQueryClient();
-  const { joinTribe, isPending: isJoining } = useJoinTribe();
+  const { joinTribe, isPending: isJoining, hasRequested } = useJoinTribe();
 
   const dTag = tribe.tags.find(([name]) => name === 'd')?.[1] || '';
-  const tribeId = `${tribe.pubkey}:${dTag}`;
+  const tribeId = tribeIdOf(tribe);
 
   const nameTag = tribe.tags.find(([name]) => name === 'name')?.[1];
   const descriptionTag = tribe.tags.find(([name]) => name === 'description')?.[1];
@@ -31,23 +34,20 @@ export function TribeCard({ tribe, requestStatus }: TribeCardProps) {
 
   const tribeName = nameTag || dTag;
 
-  // Compute member count locally — no extra query needed
-  const memberCount = new Set(
-    tribe.tags
-      .filter(([name, pubkey]) => name === 'p' && Boolean(pubkey))
-      .map(([, pubkey]) => pubkey),
-  ).size;
+  // Computed from the definition: no extra query. The creator counts even without a `p` tag.
+  const memberCount = tribeMembers(tribe).size;
 
   // Check if tribe is public/private and open/closed
   const isPublic = tribe.tags.some(([name]) => name === 'public');
   const isOpen = tribe.tags.some(([name]) => name === 'open');
 
-  // Check if user is already a member
-  const isMember = user && tribe.tags.some(([name, pubkey]) => name === 'p' && pubkey === user.pubkey);
-  const isCreator = user?.pubkey === tribe.pubkey;
+  // The viewer's role, if any. A member is never offered Join, whatever old requests exist.
+  const roleLabel = tribeRoleLabel(tribe, user?.pubkey);
 
-  const hasExistingRequest = requestStatus === 'pending';
   const hasBeenRejected = requestStatus === 'rejected';
+  const hasExistingRequest = !hasBeenRejected && (requestStatus === 'pending' || hasRequested(tribe));
+  const isChecking = requestStatus === 'checking';
+  const statusUnknown = requestStatus === 'unknown' && !hasExistingRequest;
 
   // Seed the tribe page cache with the definition we already have, so it opens instantly.
   const prefetchTribe = () => {
@@ -83,6 +83,24 @@ export function TribeCard({ tribe, requestStatus }: TribeCardProps) {
       );
     }
 
+    if (isChecking) {
+      return (
+        <>
+          <Loader2 className="h-3 w-3 mr-1 animate-spin" />
+          Checking…
+        </>
+      );
+    }
+
+    if (statusUnknown) {
+      return (
+        <>
+          <RefreshCw className="h-3 w-3 mr-1" />
+          Retry
+        </>
+      );
+    }
+
     return (
       <>
         <UserPlus className="h-3 w-3 mr-1" />
@@ -110,6 +128,11 @@ export function TribeCard({ tribe, requestStatus }: TribeCardProps) {
               <Badge variant={isOpen ? "default" : "outline"} className="text-xs">
                 {isOpen ? "Open" : "Closed"}
               </Badge>
+              {roleLabel && (
+                <Badge variant="secondary" className="text-xs">
+                  {roleLabel}
+                </Badge>
+              )}
             </div>
           </div>
         </div>
@@ -152,13 +175,14 @@ export function TribeCard({ tribe, requestStatus }: TribeCardProps) {
             </Link>
           </Button>
 
-          {user && !isMember && !isCreator && (
+          {user && !roleLabel && (
             <Button
               size="sm"
-              onClick={() => joinTribe(tribe)}
-              disabled={isJoining || hasExistingRequest || hasBeenRejected}
-              variant={hasExistingRequest ? "secondary" : hasBeenRejected ? "destructive" : "default"}
+              onClick={() => (statusUnknown ? onRetryStatus?.() : joinTribe(tribe))}
+              disabled={isJoining || isChecking || hasExistingRequest || hasBeenRejected}
+              variant={hasExistingRequest ? "secondary" : hasBeenRejected ? "destructive" : statusUnknown ? "outline" : "default"}
               className="flex-1"
+              title={statusUnknown ? "Could not check whether you already asked to join" : undefined}
             >
               {getJoinButtonContent()}
             </Button>

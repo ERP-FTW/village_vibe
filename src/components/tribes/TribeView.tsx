@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useTribe } from "@/hooks/useTribes";
 import { useTribeEvents } from "@/hooks/useEvents";
@@ -31,7 +32,7 @@ export function TribeView({ tribeId }: TribeViewProps) {
   const [searchParams, setSearchParams] = useSearchParams();
   const { data: tribe, isLoading: tribeLoading, error: tribeError, failureCount, refetch: refetchTribe, isFetching: tribeFetching } = useTribe(tribeId);
   const { data: events, error: eventsError, isLoading: eventsLoading, refetch: refetchEvents, isFetching: eventsFetching } = useTribeEvents(tribeId);
-
+  const tabsRef = useRef<HTMLDivElement>(null);
 
   if (tribeLoading) {
     return (
@@ -130,6 +131,13 @@ export function TribeView({ tribeId }: TribeViewProps) {
     return next;
   }, { replace: true });
 
+  // Admin is the last tab of a row that scrolls sideways on a phone, so moderators also get
+  // a shortcut above it. It selects the same tab (and ?tab=admin) and brings it into view.
+  const openAdmin = () => {
+    selectTab('admin');
+    requestAnimationFrame(() => tabsRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' }));
+  };
+
   // Function to force refresh all tribe data
   const handleRefreshAll = async () => {
     // Force refetch with cache bypass
@@ -141,7 +149,19 @@ export function TribeView({ tribeId }: TribeViewProps) {
 
   return (
     <div className="max-w-6xl mx-auto space-y-8">
-      <div className="flex justify-end">
+      <div className="flex items-center justify-end gap-2">
+        {isModerator && (
+          <Button
+            size="sm"
+            variant={activeTab === 'admin' ? 'secondary' : 'default'}
+            className="mr-auto lg:hidden"
+            onClick={openAdmin}
+            aria-label="Open tribe admin"
+          >
+            <Settings className="h-4 w-4 mr-2" />
+            Admin
+          </Button>
+        )}
         <Button
           variant="outline"
           size="sm"
@@ -155,7 +175,7 @@ export function TribeView({ tribeId }: TribeViewProps) {
 
       <TribeHeader tribe={tribe} />
 
-      <Tabs value={activeTab} onValueChange={selectTab} className="space-y-6">
+      <Tabs ref={tabsRef} value={activeTab} onValueChange={selectTab} className="scroll-mt-4 space-y-6">
         <div className="flex flex-col-reverse gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="-mx-4 overflow-x-auto px-4 sm:mx-0 sm:px-0">
           <TabsList>

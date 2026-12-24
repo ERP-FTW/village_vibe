@@ -1,16 +1,27 @@
+import { useRef, useState } from "react";
 import { useCurrentUser } from "@/hooks/useCurrentUser";
 import { useNostrPublish } from "@/hooks/useNostrPublish";
 import { useToast } from "@/hooks/useToast";
 import { useNostr } from '@nostrify/react';
 import { useMutation } from '@tanstack/react-query';
 import type { NostrEvent } from "@nostrify/nostrify";
-import { TRIBE_KIND, tribeDTag, tribeModerators } from '@/lib/tribes';
+import {
+  JOIN_REJECTION_KIND, JOIN_REQUEST_KIND, TRIBE_KIND, authorizedRejections, tribeDTag, tribeIdOf, tribeRoleOf,
+} from '@/lib/tribes';
 
 export function useJoinTribe() {
   const { user } = useCurrentUser();
   const { nostr } = useNostr();
-  const { mutateAsync: createEvent, isPending } = useNostrPublish();
+  const { mutateAsync: createEvent } = useNostrPublish();
   const { toast } = useToast();
+
+  // Busy from the first tap until the request is acknowledged or refused. The checks before
+  // publishing take a relay round trip, and a second tap during them must not send a second
+  // request, so the guard is a ref (set at once) as well as state (for the button).
+  const inFlight = useRef(false);
+  const [isPending, setIsPending] = useState(false);
+  // Requests this session sent, by account and tribe, shown as pending before the next read.
+  const [sent, setSent] = useState<ReadonlySet<string>>(new Set());
 
   const joinTribe = async (tribe: NostrEvent) => {
     if (!user) {
@@ -21,25 +32,25 @@ export function useJoinTribe() {
       });
       return;
     }
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setIsPending(true);
 
     try {
       const tribeName = tribe.tags.find(([name]) => name === 'name')?.[1] ||
                        tribe.tags.find(([name]) => name === 'd')?.[1] ||
                        'Tribe';
 
-      const dTag = tribe.tags.find(([name]) => name === 'd')?.[1];
+      const dTag = tribeDTag(tribe);
       if (!dTag) {
         throw new Error('Invalid tribe format');
       }
 
-      const tribeId = `${tribe.pubkey}:${dTag}`;
+      const tribeId = tribeIdOf(tribe);
 
-      // Check if user is already a member
-      const isAlreadyMember = tribe.tags.some(([name, pubkey]) =>
-        name === 'p' && pubkey === user.pubkey
-      );
-
-      if (isAlreadyMember) {
+      // Membership comes first: the creator and anyone with a role is already in, whatever
+      // old requests or rejections exist. The creator needs no `p` tag of their own.
+      if (tribeRoleOf(tribe, user.pubkey)) {
         toast({
           title: "Already a Member",
           description: "You are already a member of this tribe",
@@ -49,22 +60,21 @@ export function useJoinTribe() {
       }
 
       // One request for prior rejections (only from this tribe's moderators count) and pending requests
-      const moderators = new Set(tribeModerators(tribe));
       const prior = await nostr.query([
-        { kinds: [9022], '#h': [tribeId], '#p': [user.pubkey], limit: 20 },
-        { kinds: [9021], '#h': [tribeId], authors: [user.pubkey], limit: 5 },
+        { kinds: [JOIN_REJECTION_KIND], '#h': [tribeId], '#p': [user.pubkey], limit: 20 },
+        { kinds: [JOIN_REQUEST_KIND], '#h': [tribeId], authors: [user.pubkey], limit: 5 },
       ]);
 
-      if (prior.some(event => event.kind === 9022 && moderators.has(event.pubkey))) {
+      if (authorizedRejections(tribe, prior).has(user.pubkey)) {
         toast({
           title: "Request Previously Rejected",
-          description: "Your join request was rejected by the tribe admins",
+          description: "Your join request was rejected. The tribe creator can still approve it.",
           variant: "destructive",
         });
         return;
       }
 
-      if (prior.some(event => event.kind === 9021)) {
+      if (prior.some(event => event.kind === JOIN_REQUEST_KIND && event.pubkey === user.pubkey)) {
         toast({
           title: "Request Already Pending",
           description: "You already have a pending join request for this tribe",
@@ -76,13 +86,14 @@ export function useJoinTribe() {
       // Send a join request event using NIP-29 format
       // This creates a join request that tribe admins can see and process
       await createEvent({
-        kind: 9021, // Join request (NIP-29)
+        kind: JOIN_REQUEST_KIND, // Join request (NIP-29)
         content: `Requesting to join ${tribeName}`,
         tags: [
           ['h', tribeId], // Group identifier
           ['p', tribe.pubkey], // Tribe creator
         ],
       });
+      setSent(previous => new Set(previous).add(`${user.pubkey}:${tribeId}`));
 
       toast({
         title: "Join request sent",
@@ -96,10 +107,16 @@ export function useJoinTribe() {
         description: "Failed to join tribe. Please try again.",
         variant: "destructive",
       });
+    } finally {
+      inFlight.current = false;
+      setIsPending(false);
     }
   };
 
-  return { joinTribe, isPending };
+  /** Whether the current account sent a request for `tribe` from here (acknowledged by a relay). */
+  const hasRequested = (tribe: NostrEvent) => !!user && sent.has(`${user.pubkey}:${tribeIdOf(tribe)}`);
+
+  return { joinTribe, isPending, hasRequested };
 }
 /**
  * Change a tribe definition (kind 34550) safely:

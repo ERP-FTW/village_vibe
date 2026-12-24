@@ -8,12 +8,12 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { RelaySelector } from "@/components/RelaySelector";
-import { Plus, Users } from "lucide-react";
+import { Plus, RefreshCw, Users } from "lucide-react";
 
 export function MyTribes() {
   const { user } = useCurrentUser();
-  const { data: myTribes, isLoading: myTribesLoading } = useMyTribes(user?.pubkey);
-  const { data: publicTribes, isLoading: publicTribesLoading } = usePublicTribes();
+  const { data: myTribes, isLoading: myTribesLoading, refetch: retryMyTribes, isFetching: myTribesFetching } = useMyTribes(user?.pubkey);
+  const { data: publicTribes, isLoading: publicTribesLoading, refetch: retryPublicTribes, isFetching: publicTribesFetching } = usePublicTribes();
 
   // Hide tribes from Discover that the user already belongs to
   const myTribeIds = useMemo(() => new Set((myTribes ?? []).map(tribeIdOf)), [myTribes]);
@@ -23,7 +23,7 @@ export function MyTribes() {
   );
 
   // One batched query covers the join status of every visible card
-  const { data: cardStatuses } = useTribesCardStatuses(discoverTribes, user?.pubkey);
+  const { statusOf, retry: retryStatuses } = useTribesCardStatuses(discoverTribes, user?.pubkey);
 
   // Only show loading and content if user is logged in
   if (!user) {
@@ -68,6 +68,9 @@ export function MyTribes() {
 
   const hasMyTribes = myTribes && myTribes.length > 0;
   const hasPublicTribes = discoverTribes.length > 0;
+  // A read that failed says nothing about what exists, so it is not shown as an empty list.
+  const myTribesFailed = !myTribes;
+  const publicTribesFailed = !publicTribes;
 
   return (
     <div className="space-y-8">
@@ -88,7 +91,22 @@ export function MyTribes() {
           </CreateTribeDialog>
         </div>
 
-        {hasMyTribes ? (
+        {myTribesFailed ? (
+          <Card className="border-dashed" role="alert">
+            <CardContent className="py-12 px-8 text-center">
+              <div className="max-w-sm mx-auto space-y-4">
+                <h3 className="text-lg font-semibold">Could not load your tribes</h3>
+                <p className="text-muted-foreground">
+                  The relay did not answer. Your tribes are not gone.
+                </p>
+                <Button variant="outline" onClick={() => retryMyTribes()} disabled={myTribesFetching}>
+                  <RefreshCw className={`h-4 w-4 mr-2 ${myTribesFetching ? 'animate-spin' : ''}`} />
+                  Retry
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+        ) : hasMyTribes ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {myTribes.map((tribe) => (
               <TribeCard key={tribe.id} tribe={tribe} requestStatus="none" />
@@ -129,18 +147,35 @@ export function MyTribes() {
           <div className="flex items-center gap-2">
             <Users className="h-4 w-4 text-muted-foreground" />
             <span className="text-sm text-muted-foreground">
-              {discoverTribes.length} tribes
+              {publicTribesFailed ? 'Not loaded' : `${discoverTribes.length} tribes`}
             </span>
           </div>
         </div>
 
-        {hasPublicTribes ? (
+        {publicTribesFailed ? (
+          <Card className="border-dashed" role="alert">
+            <CardContent className="py-12 px-8 text-center">
+              <div className="max-w-sm mx-auto space-y-4">
+                <h3 className="text-lg font-semibold">Could not load public tribes</h3>
+                <p className="text-muted-foreground">
+                  The relay did not answer. Try again, or switch to a different relay.
+                </p>
+                <Button variant="outline" onClick={() => retryPublicTribes()} disabled={publicTribesFetching}>
+                  <RefreshCw className={`h-4 w-4 mr-2 ${publicTribesFetching ? 'animate-spin' : ''}`} />
+                  Retry
+                </Button>
+                <RelaySelector className="w-full" />
+              </div>
+            </CardContent>
+          </Card>
+        ) : hasPublicTribes ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {discoverTribes.map((tribe) => (
               <TribeCard
                 key={tribe.id}
                 tribe={tribe}
-                requestStatus={cardStatuses?.get(tribeIdOf(tribe)) ?? 'none'}
+                requestStatus={statusOf(tribe)}
+                onRetryStatus={retryStatuses}
               />
             ))}
           </div>

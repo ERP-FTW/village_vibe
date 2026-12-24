@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import type { NostrEvent } from "@nostrify/nostrify";
 import { useNostr } from '@nostrify/react';
 import { useQuery } from '@tanstack/react-query';
@@ -6,18 +6,26 @@ import { useCurrentUser } from "@/hooks/useCurrentUser";
 import { useNostrPublish } from "@/hooks/useNostrPublish";
 import { useUpdateTribe } from "@/hooks/useTribesActions";
 import { useAuthor } from "@/hooks/useAuthor";
-import { dedupeMemberTags, isTribeCreator, isTribeModerator, tribeMembers, tribeModerators, withMemberRole } from "@/lib/tribes";
+import {
+  JOIN_REJECTION_KIND, JOIN_REQUEST_KIND, dedupeMemberTags, isTribeCreator, isTribeModerator, joinRequestQueue,
+  tribeMembers, tribeRoleOf, withMemberRole, type RejectedApplicant,
+} from "@/lib/tribes";
+import { shortNpub } from "@/lib/npub";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { useToast } from "@/hooks/useToast";
 import { genUserName } from "@/lib/genUserName";
 import { generateTribeServicesQR, generateTribeServicesPoster, downloadQRCode, downloadSVGPoster } from "@/lib/qrGenerator";
 import { AdminServicesPanel } from "../services/AdminServicesPanel";
 import { VillageAssociationDialog } from "./VillageAssociationDialog";
-import { Settings, UserCheck, UserX, Users, Loader2, QrCode, Download, MapPin } from "lucide-react";
+import { Settings, UserCheck, UserX, Users, Loader2, QrCode, Download, MapPin, RefreshCw } from "lucide-react";
 
 interface TribeAdminPanelProps {
   tribe: NostrEvent;
@@ -32,29 +40,44 @@ interface JoinRequestCardProps {
   canApprove: boolean;
 }
 
-function JoinRequestCard({ request, onApprove, onReject, isProcessing, canApprove }: JoinRequestCardProps) {
-  const author = useAuthor(request.pubkey);
+/** The name a person publishes. Names are not unique, so it is always shown with their key. */
+function useApplicantName(pubkey: string) {
+  const author = useAuthor(pubkey);
   const metadata = author.data?.metadata;
-  const displayName = metadata?.name || metadata?.display_name || genUserName(request.pubkey);
+  return { metadata, displayName: metadata?.name || metadata?.display_name || genUserName(pubkey) };
+}
+
+function ApplicantIdentity({ pubkey }: { pubkey: string }) {
+  const { displayName } = useApplicantName(pubkey);
+  return (
+    <span className="font-medium text-foreground">
+      {displayName} <span className="font-mono text-xs font-normal">({shortNpub(pubkey)})</span>
+    </span>
+  );
+}
+
+function JoinRequestCard({ request, onApprove, onReject, isProcessing, canApprove }: JoinRequestCardProps) {
+  const { metadata, displayName } = useApplicantName(request.pubkey);
 
   return (
     <Card>
       <CardContent className="p-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-3">
             <Avatar className="h-10 w-10">
               <AvatarImage src={metadata?.picture} alt={displayName} />
               <AvatarFallback>
                 {displayName.slice(0, 2).toUpperCase()}
               </AvatarFallback>
             </Avatar>
-            <div>
-              <h4 className="font-medium">{displayName}</h4>
+            <div className="min-w-0">
+              <h4 className="font-medium truncate">{displayName}</h4>
+              <p className="font-mono text-xs text-muted-foreground">{shortNpub(request.pubkey)}</p>
               <p className="text-sm text-muted-foreground">
                 {new Date(request.created_at * 1000).toLocaleDateString()}
               </p>
               {request.content && (
-                <p className="text-sm text-muted-foreground mt-1">
+                <p className="text-sm text-muted-foreground mt-1 break-words">
                   "{request.content}"
                 </p>
               )}
@@ -91,6 +114,61 @@ function JoinRequestCard({ request, onApprove, onReject, isProcessing, canApprov
   );
 }
 
+interface RejectedApplicantCardProps {
+  applicant: RejectedApplicant;
+  onApprove: (applicant: RejectedApplicant) => void;
+  isProcessing: boolean;
+}
+
+function RejectedApplicantCard({ applicant, onApprove, isProcessing }: RejectedApplicantCardProps) {
+  const { metadata, displayName } = useApplicantName(applicant.pubkey);
+
+  return (
+    <Card>
+      <CardContent className="p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-3">
+            <Avatar className="h-10 w-10">
+              <AvatarImage src={metadata?.picture} alt={displayName} />
+              <AvatarFallback>
+                {displayName.slice(0, 2).toUpperCase()}
+              </AvatarFallback>
+            </Avatar>
+            <div className="min-w-0">
+              <h4 className="font-medium truncate">{displayName}</h4>
+              <p className="font-mono text-xs text-muted-foreground">{shortNpub(applicant.pubkey)}</p>
+              <p className="text-sm text-muted-foreground">
+                Rejected {new Date(applicant.rejection.created_at * 1000).toLocaleDateString()}
+              </p>
+              {applicant.request ? (
+                applicant.request.content && (
+                  <p className="text-sm text-muted-foreground mt-1 break-words">
+                    "{applicant.request.content}"
+                  </p>
+                )
+              ) : (
+                <p className="text-sm text-muted-foreground mt-1">
+                  The original request is no longer available from the relays. You can still approve this key.
+                </p>
+              )}
+            </div>
+          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => onApprove(applicant)}
+            disabled={isProcessing}
+            aria-label={`Approve ${displayName} after rejection`}
+          >
+            <UserCheck className="h-4 w-4 mr-2" />
+            Approve
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
 export function TribeAdminPanel({ tribe, tribeId }: TribeAdminPanelProps) {
   const { user } = useCurrentUser();
   const { nostr } = useNostr();
@@ -102,69 +180,44 @@ export function TribeAdminPanel({ tribe, tribeId }: TribeAdminPanelProps) {
   const [processingRequest, setProcessingRequest] = useState<string | null>(null);
   const [isCleaningDuplicates, setIsCleaningDuplicates] = useState(false);
   const [isGeneratingQR, setIsGeneratingQR] = useState(false);
+  // The request or rejected applicant a confirmation is open for. Nothing is published
+  // until that confirmation is accepted.
+  const [rejecting, setRejecting] = useState<NostrEvent | null>(null);
+  const [approvingRejected, setApprovingRejected] = useState<RejectedApplicant | null>(null);
+  // Set at once on confirm, so a second tap cannot publish a second event.
+  const confirmInFlight = useRef(false);
 
   // Only the creator's key can change the tribe definition (approve, clean up members).
   // Moderators can review and reject requests.
   const isCreator = isTribeCreator(tribe, user?.pubkey);
   const isModerator = isTribeModerator(tribe, user?.pubkey);
-  const moderators = new Set(tribeModerators(tribe));
+  const tribeName = tribe.tags.find(([name]) => name === 'name')?.[1]
+    || tribe.tags.find(([name]) => name === 'd')?.[1]
+    || 'this tribe';
 
-  // Query for join requests and rejections
-  const { data: joinRequests, isLoading: requestsLoading, refetch } = useQuery({
+  // One request for the tribe's join requests and their rejections
+  const { data: requestEvents, isLoading: requestsLoading, isError: requestsFailed, isFetching: requestsFetching, refetch } = useQuery({
     queryKey: ['join-requests', tribeId],
-    queryFn: async (c) => {
-      const { signal } = c;
-
-      // Get join requests and rejection events
-      const [requests, rejections] = await Promise.all([
-        nostr.query([
-          {
-            kinds: [9021], // Join request (NIP-29)
-            '#h': [tribeId],
-            limit: 100,
-          }
-        ], { signal }),
-        nostr.query([
-          {
-            kinds: [9022], // Join rejection (custom kind)
-            '#h': [tribeId],
-            limit: 100,
-          }
-        ], { signal })
-      ]);
-
-      // Get current tribe members
-      const currentMembers = new Set(
-        tribe.tags
-          .filter(([name]) => name === 'p')
-          .map(([, pubkey]) => pubkey)
-      );
-
-      // Get rejected pubkeys (only rejections issued by this tribe's moderators count)
-      const rejectedPubkeys = new Set(
-        rejections.filter(rejection => moderators.has(rejection.pubkey)).map(rejection => {
-          const rejectedPubkey = rejection.tags.find(([name]) => name === 'p')?.[1];
-          return rejectedPubkey;
-        }).filter(Boolean)
-      );
-
-      // Filter out requests from users who are already members or have been rejected
-      const filteredRequests = requests.filter(request => {
-        return !currentMembers.has(request.pubkey) && !rejectedPubkeys.has(request.pubkey);
-      });
-
-      // Remove duplicate requests (keep only the latest per user)
-      const uniqueRequests = filteredRequests.reduce((acc, request) => {
-        const existing = acc.find(r => r.pubkey === request.pubkey);
-        if (!existing || request.created_at > existing.created_at) {
-          return [...acc.filter(r => r.pubkey !== request.pubkey), request];
-        }
-        return acc;
-      }, [] as NostrEvent[]);
-
-      return uniqueRequests.sort((a, b) => b.created_at - a.created_at);
-    },
+    queryFn: (c) => nostr.query([
+      { kinds: [JOIN_REQUEST_KIND], '#h': [tribeId], limit: 100 }, // Join request (NIP-29)
+      { kinds: [JOIN_REJECTION_KIND], '#h': [tribeId], limit: 100 }, // Join rejection (custom kind)
+    ], { signal: c.signal }),
     enabled: isModerator,
+  });
+
+  // Sorted against the definition as it is now: members are in neither list, and only
+  // rejections signed by a current moderator count.
+  const queue = useMemo(
+    () => (requestEvents ? joinRequestQueue(tribe, requestEvents, user?.pubkey) : undefined),
+    [tribe, requestEvents, user?.pubkey],
+  );
+  const joinRequests = queue?.pending;
+  const rejectedApplicants = isCreator ? queue?.rejected ?? [] : [];
+
+  const addMember = (pubkey: string) => updateTribe({
+    tribe,
+    // Keeps every other tag, and any higher role the person already holds.
+    update: latest => ({ tags: withMemberRole(latest.tags, pubkey, tribeMembers(latest).get(pubkey) ?? 'member') }),
   });
 
   const handleApprove = async (request: NostrEvent) => {
@@ -172,11 +225,7 @@ export function TribeAdminPanel({ tribe, tribeId }: TribeAdminPanelProps) {
 
     try {
       // Check if user is already a member
-      const isAlreadyMember = tribe.tags.some(([name, pubkey]) =>
-        name === 'p' && pubkey === request.pubkey
-      );
-
-      if (isAlreadyMember) {
+      if (tribeRoleOf(tribe, request.pubkey)) {
         toast({
           title: "Already a Member",
           description: "This user is already a member of the tribe",
@@ -186,10 +235,7 @@ export function TribeAdminPanel({ tribe, tribeId }: TribeAdminPanelProps) {
         return;
       }
 
-      await updateTribe({
-        tribe,
-        update: latest => ({ tags: withMemberRole(latest.tags, request.pubkey, tribeMembers(latest).get(request.pubkey) ?? 'member') }),
-      });
+      await addMember(request.pubkey);
       await refetch();
 
       toast({
@@ -209,13 +255,26 @@ export function TribeAdminPanel({ tribe, tribeId }: TribeAdminPanelProps) {
     }
   };
 
-  const handleReject = async (request: NostrEvent) => {
+  // Publishes the rejection the open confirmation is for: once, and only for a moderator.
+  const confirmReject = async () => {
+    const request = rejecting;
+    if (!request || confirmInFlight.current) return;
+    if (!user || !isTribeModerator(tribe, user.pubkey)) {
+      toast({
+        title: "Not allowed",
+        description: "Only this tribe's moderators can reject join requests",
+        variant: "destructive",
+      });
+      setRejecting(null);
+      return;
+    }
+    confirmInFlight.current = true;
     setProcessingRequest(request.id);
 
     try {
       // Create a rejection event to track rejected users
       await createEvent({
-        kind: 9022, // Join rejection (custom kind)
+        kind: JOIN_REJECTION_KIND, // Join rejection (custom kind)
         content: `Join request rejected for tribe ${tribeId}`,
         tags: [
           ['h', tribeId], // Group identifier
@@ -224,13 +283,17 @@ export function TribeAdminPanel({ tribe, tribeId }: TribeAdminPanelProps) {
         ],
       });
 
+      setRejecting(null);
       toast({
         title: "❌ Request Rejected",
-        description: "Join request has been rejected and removed",
+        description: isCreator
+          ? "The request moved to Rejected requests, where you can still approve it"
+          : "The tribe creator can still approve it later",
       });
       await refetch();
 
     } catch (error) {
+      // The confirmation stays open, so the rejection can be tried again or cancelled.
       console.error('Error rejecting member:', error);
       toast({
         title: "Error",
@@ -238,6 +301,37 @@ export function TribeAdminPanel({ tribe, tribeId }: TribeAdminPanelProps) {
         variant: "destructive",
       });
     } finally {
+      confirmInFlight.current = false;
+      setProcessingRequest(null);
+    }
+  };
+
+  // Grants membership to someone who was rejected earlier. The rejection stays on the
+  // relays as history; membership in the definition outranks it everywhere.
+  const confirmApproveRejected = async () => {
+    const applicant = approvingRejected;
+    if (!applicant || confirmInFlight.current) return;
+    confirmInFlight.current = true;
+    setProcessingRequest(applicant.rejection.id);
+
+    try {
+      await addMember(applicant.pubkey);
+      setApprovingRejected(null);
+      toast({
+        title: "✅ Member Approved!",
+        description: "User has been added to the tribe",
+      });
+      await refetch();
+
+    } catch (error) {
+      console.error('Error approving member:', error);
+      toast({
+        title: "Error",
+        description: error instanceof Error ? error.message : "Failed to approve member",
+        variant: "destructive",
+      });
+    } finally {
+      confirmInFlight.current = false;
       setProcessingRequest(null);
     }
   };
@@ -366,7 +460,7 @@ export function TribeAdminPanel({ tribe, tribeId }: TribeAdminPanelProps) {
 
           <TabsContent value="requests" className="space-y-4">
             {requestsLoading ? (
-              <div className="space-y-4">
+              <div className="space-y-4" aria-busy="true" aria-label="Loading join requests">
                 {Array.from({ length: 3 }).map((_, i) => (
                   <Card key={i}>
                     <CardContent className="p-4">
@@ -381,33 +475,121 @@ export function TribeAdminPanel({ tribe, tribeId }: TribeAdminPanelProps) {
                   </Card>
                 ))}
               </div>
-            ) : joinRequests && joinRequests.length > 0 ? (
-              <div className="space-y-4">
-                {!isCreator && (
-                  <p className="text-sm text-muted-foreground">
-                    Only the tribe creator can approve members. Moderators can reject requests.
-                  </p>
-                )}
-                {joinRequests.map((request) => (
-                  <JoinRequestCard
-                    key={request.id}
-                    request={request}
-                    onApprove={handleApprove}
-                    onReject={handleReject}
-                    isProcessing={processingRequest === request.id || isProcessing}
-                    canApprove={isCreator}
-                  />
-                ))}
+            ) : !joinRequests || requestsFailed ? (
+              <div className="text-center py-8" role="alert">
+                <h3 className="font-semibold mb-1">Could not load join requests</h3>
+                <p className="text-sm text-muted-foreground mb-4">
+                  The relay did not answer, so there may be requests waiting.
+                </p>
+                <Button variant="outline" size="sm" onClick={() => refetch()} disabled={requestsFetching}>
+                  <RefreshCw className={`h-4 w-4 mr-2 ${requestsFetching ? 'animate-spin' : ''}`} />
+                  Retry
+                </Button>
               </div>
             ) : (
-              <div className="text-center py-8">
-                <Users className="h-8 w-8 mx-auto text-muted-foreground mb-2" />
-                <h3 className="font-semibold mb-1">No pending requests</h3>
-                <p className="text-sm text-muted-foreground">
-                  Join requests will appear here for approval
-                </p>
-              </div>
+              <>
+                {joinRequests.length > 0 ? (
+                  <div className="space-y-4">
+                    {!isCreator && (
+                      <p className="text-sm text-muted-foreground">
+                        Only the tribe creator can approve members. Moderators can reject requests.
+                      </p>
+                    )}
+                    {joinRequests.map((request) => (
+                      <JoinRequestCard
+                        key={request.id}
+                        request={request}
+                        onApprove={handleApprove}
+                        onReject={setRejecting}
+                        isProcessing={processingRequest === request.id || isProcessing}
+                        canApprove={isCreator}
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <div className="text-center py-8">
+                    <Users className="h-8 w-8 mx-auto text-muted-foreground mb-2" />
+                    <h3 className="font-semibold mb-1">No pending requests</h3>
+                    <p className="text-sm text-muted-foreground">
+                      Join requests will appear here for approval
+                    </p>
+                  </div>
+                )}
+
+                {rejectedApplicants.length > 0 && (
+                  <section aria-labelledby="rejected-requests-heading" className="space-y-3 border-t pt-4">
+                    <div>
+                      <h3 id="rejected-requests-heading" className="font-semibold">Rejected requests</h3>
+                      <p className="text-sm text-muted-foreground">
+                        Approving adds the person as a member. The earlier rejection stays in the record.
+                      </p>
+                    </div>
+                    {rejectedApplicants.map((applicant) => (
+                      <RejectedApplicantCard
+                        key={applicant.pubkey}
+                        applicant={applicant}
+                        onApprove={setApprovingRejected}
+                        isProcessing={processingRequest === applicant.rejection.id || isProcessing}
+                      />
+                    ))}
+                  </section>
+                )}
+              </>
             )}
+
+            <AlertDialog open={!!rejecting} onOpenChange={(open) => { if (!open && !confirmInFlight.current) setRejecting(null); }}>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Reject this join request?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    {rejecting && <ApplicantIdentity pubkey={rejecting.pubkey} />} asked to join{' '}
+                    <span className="font-medium text-foreground">{tribeName}</span>. Rejecting publishes a
+                    rejection they will see. The tribe creator can still approve them later.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel disabled={isProcessing}>Cancel</AlertDialogCancel>
+                  <AlertDialogAction
+                    className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                    disabled={isProcessing}
+                    onClick={(event) => {
+                      // Stay open until the relay acknowledges, so a failure can be retried.
+                      event.preventDefault();
+                      void confirmReject();
+                    }}
+                  >
+                    {isProcessing && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
+                    Reject
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+
+            <AlertDialog open={!!approvingRejected} onOpenChange={(open) => { if (!open && !confirmInFlight.current) setApprovingRejected(null); }}>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Approve this person after all?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    {approvingRejected && <ApplicantIdentity pubkey={approvingRejected.pubkey} />} was rejected
+                    earlier. Approving adds them to{' '}
+                    <span className="font-medium text-foreground">{tribeName}</span> as a member.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel disabled={isProcessing}>Cancel</AlertDialogCancel>
+                  <AlertDialogAction
+                    disabled={isProcessing}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      void confirmApproveRejected();
+                    }}
+                  >
+                    {isProcessing && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
+                    Approve
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
           </TabsContent>
 
           <TabsContent value="moderate-services">

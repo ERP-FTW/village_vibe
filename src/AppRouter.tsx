@@ -3,11 +3,11 @@ import { BrowserRouter, Route, Routes } from "react-router-dom";
 import { ScrollToTop } from "./components/ScrollToTop";
 import { Layout } from "./components/Layout";
 
-import Index from "./pages/Index";
 import { RouteFallback } from "./components/RouteFallback";
 
 // Route-level code splitting: each page loads on first visit instead of
 // shipping the whole app in one bundle.
+const MyTribesPage = lazy(() => import("./pages/Index"));
 const TribesPage = lazy(() => import("./pages/TribesPage"));
 const TribePage = lazy(() => import("./pages/TribePage"));
 const EventPage = lazy(() => import("./pages/EventPage"));
@@ -30,7 +30,9 @@ export function AppRouter() {
       <Layout>
         <Suspense fallback={<RouteFallback />}>
         <Routes>
-          <Route path="/" element={<Index />} />
+          {/* The village feed is the front page for guests and signed-in users alike. */}
+          <Route path="/" element={<VillagePage />} />
+          <Route path="/my-tribes" element={<MyTribesPage />} />
           <Route path="/tribes" element={<TribesPage />} />
           <Route path="/tribe/:tribeId" element={<TribePage />} />
           <Route path="/event/:eventId" element={<EventPage />} />

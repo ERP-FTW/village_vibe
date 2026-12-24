@@ -1,12 +1,16 @@
+import { useEffect, useState } from 'react';
 import { useSeoMeta } from '@unhead/react';
 import { useCurrentUser } from "@/hooks/useCurrentUser";
 import { usePublicTribes, useTribesCardStatuses } from "@/hooks/useTribes";
 import { TribeCard } from "@/components/tribes/TribeCard";
+import { CreateTribeDialog } from "@/components/tribes/CreateTribeDialog";
+import LoginDialog from "@/components/auth/LoginDialog";
+import SignupDialog from "@/components/auth/SignupDialog";
 import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { RelaySelector } from "@/components/RelaySelector";
 import { Button } from "@/components/ui/button";
-import { RefreshCw, Users } from "lucide-react";
+import { Plus, RefreshCw, Users } from "lucide-react";
 
 const TribesPage = () => {
   const { data: publicTribes, isLoading: publicTribesLoading, refetch: retryTribes, isFetching } = usePublicTribes();
@@ -14,21 +18,61 @@ const TribesPage = () => {
   const { user } = useCurrentUser();
   const { statusOf, retry: retryStatuses } = useTribesCardStatuses(publicTribes ?? [], user?.pubkey);
 
+  const [createOpen, setCreateOpen] = useState(false);
+  const [loginOpen, setLoginOpen] = useState(false);
+  const [signupOpen, setSignupOpen] = useState(false);
+  // A guest asked to create a tribe and is logging in (or signing up) first.
+  const [createAfterLogin, setCreateAfterLogin] = useState(false);
+
   useSeoMeta({
     title: 'Browse Tribes - Village Vibe',
     description: 'Browse and discover public tribes and communities on Nostr.',
   });
 
-  if (publicTribesLoading) {
-    return (
-      <div className="container mx-auto px-4 py-8">
-        <div className="max-w-6xl mx-auto space-y-8">
-          <div className="text-center space-y-2">
-            <div className="h-8 w-48 bg-muted rounded animate-pulse mx-auto" />
-            <div className="h-4 w-64 bg-muted rounded animate-pulse mx-auto" />
-          </div>
+  const startCreate = () => {
+    if (user) {
+      setCreateOpen(true);
+    } else {
+      setCreateAfterLogin(true);
+      setLoginOpen(true);
+    }
+  };
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+  // Once the login and signup dialogs are both closed the intent is spent: the form opens
+  // if that left the person logged in, and nothing happens if they backed out. Either way
+  // it is cleared, so a later login elsewhere on the page does not open the form.
+  useEffect(() => {
+    if (!createAfterLogin || loginOpen || signupOpen) return;
+    setCreateAfterLogin(false);
+    if (user) setCreateOpen(true);
+  }, [createAfterLogin, loginOpen, signupOpen, user]);
+
+  const hasPublicTribes = publicTribes && publicTribes.length > 0;
+  // A read that failed says nothing about what exists, so it is not shown as an empty list.
+  const loadFailed = !publicTribesLoading && !publicTribes;
+
+  return (
+    <div className="container mx-auto px-4 py-8">
+      <div className="max-w-6xl mx-auto space-y-8">
+        {/* Stays in place while the list loads, fails, is empty or is shown. */}
+        <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+          <div className="space-y-2 text-center sm:text-left">
+            <h1 className="text-4xl font-bold tracking-tight bg-gradient-to-r from-purple-600 to-pink-600 bg-clip-text text-transparent">
+              🔍 Browse Tribes
+            </h1>
+            <p className="text-xl text-muted-foreground flex items-center justify-center gap-2 sm:justify-start">
+              <Users className="h-5 w-5 shrink-0" />
+              {publicTribes ? `Discover ${publicTribes.length} public communities` : 'Discover public communities'}
+            </p>
+          </div>
+          <Button onClick={startCreate} className="w-full sm:w-auto">
+            <Plus className="h-4 w-4 mr-2" />
+            Create a Tribe
+          </Button>
+        </header>
+
+        {publicTribesLoading ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6" aria-busy="true" aria-label="Loading tribes">
             {Array.from({ length: 6 }).map((_, i) => (
               <Card key={i}>
                 <CardContent className="p-6">
@@ -47,29 +91,7 @@ const TribesPage = () => {
               </Card>
             ))}
           </div>
-        </div>
-      </div>
-    );
-  }
-
-  const hasPublicTribes = publicTribes && publicTribes.length > 0;
-  // A read that failed says nothing about what exists, so it is not shown as an empty list.
-  const loadFailed = !publicTribes;
-
-  return (
-    <div className="container mx-auto px-4 py-8">
-      <div className="max-w-6xl mx-auto space-y-8">
-        <div className="text-center space-y-2">
-          <h1 className="text-4xl font-bold tracking-tight bg-gradient-to-r from-purple-600 to-pink-600 bg-clip-text text-transparent">
-            🔍 Browse Tribes
-          </h1>
-          <p className="text-xl text-muted-foreground flex items-center justify-center gap-2">
-            <Users className="h-5 w-5" />
-            {loadFailed ? 'Discover public communities' : `Discover ${publicTribes.length} public communities`}
-          </p>
-        </div>
-
-        {hasPublicTribes ? (
+        ) : hasPublicTribes ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {publicTribes.map((tribe) => (
               <TribeCard key={tribe.id} tribe={tribe} requestStatus={statusOf(tribe)} onRetryStatus={retryStatuses} />
@@ -100,6 +122,15 @@ const TribesPage = () => {
           </Card>
         )}
       </div>
+
+      <CreateTribeDialog open={createOpen} onOpenChange={setCreateOpen} />
+      <LoginDialog
+        isOpen={loginOpen}
+        onClose={() => setLoginOpen(false)}
+        onLogin={() => setLoginOpen(false)}
+        onSignup={() => setSignupOpen(true)}
+      />
+      <SignupDialog isOpen={signupOpen} onClose={() => setSignupOpen(false)} />
     </div>
   );
 };

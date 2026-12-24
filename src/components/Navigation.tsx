@@ -29,12 +29,17 @@ export function Navigation() {
   const relayName = config.relayUrl.replace('wss://', '').replace('ws://', '').split('/')[0];
   const [menuOpen, setMenuOpen] = useState(false);
 
+  // The village feed is the front page, so it has one link, active on every village route.
+  const { pathname } = location;
+  const onVillage = pathname === '/' || pathname === '/village' || pathname.startsWith('/village/');
   const navLinks = [
-    { to: '/', label: 'Home', active: location.pathname === '/' },
-    { to: '/tribes', label: 'Tribes', active: location.pathname === '/tribes' },
-    { to: '/village', label: 'Village', active: location.pathname.startsWith('/village') },
-    ...(user ? [{ to: '/messages', label: 'Messages', active: location.pathname === '/messages' }] : []),
-    { to: '/about', label: 'About', active: location.pathname === '/about' },
+    { to: '/', label: 'Village', active: onVillage },
+    { to: '/tribes', label: 'Tribes', active: pathname === '/tribes' },
+    ...(user ? [
+      { to: '/my-tribes', label: 'My Tribes', active: pathname === '/my-tribes' },
+      { to: '/messages', label: 'Messages', active: pathname === '/messages' },
+    ] : []),
+    { to: '/about', label: 'About', active: pathname === '/about' },
   ];
 
   return (
@@ -54,6 +59,7 @@ export function Navigation() {
               <Link
                 key={link.to}
                 to={link.to}
+                aria-current={link.active ? 'page' : undefined}
                 className={`text-sm font-medium transition-colors hover:text-primary ${
                   link.active ? 'text-foreground' : 'text-muted-foreground'
                 }`}
@@ -117,6 +123,7 @@ export function Navigation() {
                       key={link.to}
                       to={link.to}
                       onClick={() => setMenuOpen(false)}
+                      aria-current={link.active ? 'page' : undefined}
                       className={`rounded-md px-3 py-2 text-base font-medium hover:bg-muted ${
                         link.active ? 'bg-muted text-foreground' : 'text-muted-foreground'
                       }`}

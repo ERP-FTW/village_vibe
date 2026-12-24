@@ -22,13 +22,15 @@ interface FakeRelayAppProps {
   /** Pass one to keep the cache across remounts; by default each mount starts empty. */
   client?: QueryClient;
   route?: string;
+  /** Leave the router out, for children that bring their own (the app's route table). */
+  router?: boolean;
 }
 
 /**
  * The app's providers around a fake relay. The login provider, its reducer and every app
  * hook are the real ones; only relay I/O is replaced.
  */
-export function FakeRelayApp({ children, relay, storageKey, client, route = '/' }: FakeRelayAppProps) {
+export function FakeRelayApp({ children, relay, storageKey, client, route = '/', router = true }: FakeRelayAppProps) {
   const [head] = useState(() => createHead());
   const [queryClient] = useState(() => client ?? new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -42,9 +44,11 @@ export function FakeRelayApp({ children, relay, storageKey, client, route = '/' 
               <NWCProvider>
                 <TooltipProvider>
                   <Toaster />
-                  <MemoryRouter initialEntries={[route]}>
-                    {children}
-                  </MemoryRouter>
+                  {router ? (
+                    <MemoryRouter initialEntries={[route]}>
+                      {children}
+                    </MemoryRouter>
+                  ) : children}
                 </TooltipProvider>
               </NWCProvider>
             </NostrContext.Provider>

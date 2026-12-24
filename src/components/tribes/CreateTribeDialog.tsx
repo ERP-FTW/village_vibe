@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useCurrentUser } from "@/hooks/useCurrentUser";
 import { useNostrPublish } from "@/hooks/useNostrPublish";
 import { useUploadFile } from "@/hooks/useUploadFile";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -15,16 +15,23 @@ import { newTribeTags } from "@/lib/tribes";
 import { TribeAccessSettings } from "./TribeAccessSettings";
 
 interface CreateTribeDialogProps {
-  children: React.ReactNode;
+  /** The element that opens the dialog. Leave it out when the dialog is opened with `open`. */
+  children?: React.ReactNode;
+  /** Open state, when the page controls it (for example to open the form after a login). */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }
 
-export function CreateTribeDialog({ children }: CreateTribeDialogProps) {
+export function CreateTribeDialog({ children, open: controlledOpen, onOpenChange }: CreateTribeDialogProps) {
   const { user } = useCurrentUser();
   const { mutateAsync: createEvent, isPending: isCreating } = useNostrPublish();
   const { mutateAsync: uploadFile, isPending: isUploading } = useUploadFile();
   const { toast } = useToast();
   
-  const [open, setOpen] = useState(false);
+  // Opening only shows the form. Nothing is signed or sent before Create Tribe is pressed.
+  const [ownOpen, setOwnOpen] = useState(false);
+  const open = controlledOpen ?? ownOpen;
+  const setOpen = onOpenChange ?? setOwnOpen;
   const [formData, setFormData] = useState({
     name: '',
     description: '',
@@ -123,12 +130,18 @@ export function CreateTribeDialog({ children }: CreateTribeDialogProps) {
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        {children}
-      </DialogTrigger>
-      <DialogContent className="sm:max-w-md">
+      {children && (
+        <DialogTrigger asChild>
+          {children}
+        </DialogTrigger>
+      )}
+      {/* Taller than a phone screen: the form scrolls inside the dialog, down to its buttons. */}
+      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-md">
         <DialogHeader>
           <DialogTitle>Create New Tribe 🌟</DialogTitle>
+          <DialogDescription>
+            Nothing is published until you press Create Tribe.
+          </DialogDescription>
         </DialogHeader>
         
         <form onSubmit={handleSubmit} className="space-y-6">

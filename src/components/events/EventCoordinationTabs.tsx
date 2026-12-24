@@ -22,48 +22,67 @@ export function EventCoordinationTabs({ event, isOrganizer, isModerator }: Event
 
   const canManage = isOrganizer || isModerator;
 
+  // On a phone each tab is an icon (with its count) above a small label; from `sm` up it is
+  // one row: icon, label, count. The label comes first in the markup so a tab is announced
+  // as "Roles 2", and is placed with CSS.
+  const tab = "flex min-w-0 flex-col-reverse items-center gap-1 px-0.5 py-1.5 sm:flex-row sm:gap-2 sm:px-3";
+  // As tall as a count, so icons and labels line up whether or not a tab has one.
+  const top = "flex h-[22px] items-center gap-1 sm:contents";
+  const label = "max-w-full truncate text-[11px] leading-none sm:text-sm sm:leading-5";
+  const count = "px-1.5 sm:order-last sm:ml-1 sm:px-2.5";
+
   return (
     <Tabs defaultValue="overview" className="space-y-6">
-      <TabsList className="grid w-full grid-cols-5">
-        <TabsTrigger value="overview" className="flex items-center gap-2">
-          <Info className="h-4 w-4" />
-          <span className="sr-only sm:not-sr-only">Overview</span>
+      <TabsList className="grid h-auto w-full grid-cols-5">
+        <TabsTrigger value="overview" className={tab}>
+          <span className={label}>Overview</span>
+          <span className={top}>
+            <Info className="h-4 w-4 shrink-0 sm:order-first" />
+          </span>
         </TabsTrigger>
-        <TabsTrigger value="roles" className="flex items-center gap-2">
-          <Users className="h-4 w-4" />
-          <span className="sr-only sm:not-sr-only">Roles</span>
-          {!isLoading && summary && summary.roles.open > 0 && (
-            <Badge variant="secondary" className="ml-1">
-              {summary.roles.open}
-            </Badge>
-          )}
+        <TabsTrigger value="roles" className={tab}>
+          <span className={label}>Roles</span>
+          <span className={top}>
+            <Users className="h-4 w-4 shrink-0 sm:order-first" />
+            {!isLoading && summary && summary.roles.open > 0 && (
+              <Badge variant="secondary" className={count}>
+                {summary.roles.open}
+              </Badge>
+            )}
+          </span>
         </TabsTrigger>
-        <TabsTrigger value="items" className="flex items-center gap-2">
-          <Package className="h-4 w-4" />
-          <span className="sr-only sm:not-sr-only">Items</span>
-          {!isLoading && summary && summary.items.needed > 0 && (
-            <Badge variant="secondary" className="ml-1">
-              {summary.items.needed}
-            </Badge>
-          )}
+        <TabsTrigger value="items" className={tab}>
+          <span className={label}>Items</span>
+          <span className={top}>
+            <Package className="h-4 w-4 shrink-0 sm:order-first" />
+            {!isLoading && summary && summary.items.needed > 0 && (
+              <Badge variant="secondary" className={count}>
+                {summary.items.needed}
+              </Badge>
+            )}
+          </span>
         </TabsTrigger>
-        <TabsTrigger value="actions" className="flex items-center gap-2">
-          <ListChecks className="h-4 w-4" />
-          <span className="sr-only sm:not-sr-only">Tasks</span>
-          {!isLoading && summary && summary.actions.pending > 0 && (
-            <Badge variant="secondary" className="ml-1">
-              {summary.actions.pending}
-            </Badge>
-          )}
+        <TabsTrigger value="actions" className={tab}>
+          <span className={label}>Tasks</span>
+          <span className={top}>
+            <ListChecks className="h-4 w-4 shrink-0 sm:order-first" />
+            {!isLoading && summary && summary.actions.pending > 0 && (
+              <Badge variant="secondary" className={count}>
+                {summary.actions.pending}
+              </Badge>
+            )}
+          </span>
         </TabsTrigger>
-        <TabsTrigger value="outcomes" className="flex items-center gap-2">
-          <Trophy className="h-4 w-4" />
-          <span className="sr-only sm:not-sr-only">Outcomes</span>
-          {!isLoading && summary && summary.outcomes.total > 0 && (
-            <Badge variant="secondary" className="ml-1">
-              {summary.outcomes.total}
-            </Badge>
-          )}
+        <TabsTrigger value="outcomes" className={tab}>
+          <span className={label}>Outcomes</span>
+          <span className={top}>
+            <Trophy className="h-4 w-4 shrink-0 sm:order-first" />
+            {!isLoading && summary && summary.outcomes.total > 0 && (
+              <Badge variant="secondary" className={count}>
+                {summary.outcomes.total}
+              </Badge>
+            )}
+          </span>
         </TabsTrigger>
       </TabsList>
 

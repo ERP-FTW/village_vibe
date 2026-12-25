@@ -4,6 +4,7 @@ import { useCurrentUser } from "@/hooks/useCurrentUser";
 import { useNostrPublish } from "@/hooks/useNostrPublish";
 import { useUserRSVP } from "@/hooks/useEvents";
 import { isNewerRSVP, nextRSVPTimestamp, rsvpStatusOf, type RSVPStatus } from "@/lib/rsvp";
+import { isEventCanceled } from "@/lib/eventSeries";
 import { LoginArea } from "@/components/auth/LoginArea";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -64,6 +65,17 @@ export function EventRSVP({ event, eventId }: EventRSVPProps) {
                 Log in to RSVP for this event
               </p>
               <LoginArea className="max-w-60 mx-auto" />
+            </div>
+          ) : isEventCanceled(event) ? (
+            <div className="space-y-2 text-center">
+              <p className="text-muted-foreground">
+                This event was canceled. RSVPs are closed.
+              </p>
+              {savedStatus && (
+                <div className="text-sm">
+                  Your RSVP: <strong>{STATUS_LABEL[savedStatus]}</strong>
+                </div>
+              )}
             </div>
           ) : isPast ? (
             <div className="space-y-2 text-center">

@@ -34,7 +34,7 @@ function affectedQueries(event: NostrEvent): QueryKey[] {
     case 38857: return [['service', coordinate], ['tribe-services'], ['village-services']];
     case 30402: return [['tribe-goods']];
     case 31923:
-    case 36959: return [['event', coordinate], ['tribe-events'], ['village-events']];
+    case 36959: return [['event', coordinate], ['tribe-events'], ['village-events'], ['event-series']];
     case 30023: return [['story', coordinate], ['tribe-stories'], ['village-stories'], ['multi-village-stories']];
     default: return [];
   }

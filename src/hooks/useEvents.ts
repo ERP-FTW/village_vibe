@@ -16,6 +16,7 @@ import { useCurrentUser } from './useCurrentUser';
 import { useTribe } from './useTribes';
 import { MAX_FEED_AUTHORS, tribeEventAuthors, tribeModerators } from '@/lib/tribes';
 import { dropHidden } from '@/lib/moderation';
+import { seriesTags, type SeriesRef } from '@/lib/eventSeries';
 import { eventVisibility, tribesById, visibleEvents, type EventVisibility } from '@/lib/eventVisibility';
 
 // Event types for multi-type support (whitelisted values)
@@ -417,6 +418,8 @@ export interface EnhancedEventInput {
   invitees?: string[];
   typeSpecificData?: Record<string, string | string[]>;
   dTag?: string; // For updates
+  /** One date of a series: its place in it and the zone its local time was chosen in (all public). */
+  series?: SeriesRef & { zone: string };
 }
 
 /** The unsigned kind 36959 event for `data` (pure; every field in it is public). */
@@ -462,6 +465,11 @@ export function buildEnhancedEventTemplate(data: EnhancedEventInput, now = Math.
     data.invitees.forEach(invitee => {
       tags.push(['p', invitee]);
     });
+  }
+
+  // One date of a series: the tags its other dates are found by
+  if (data.series) {
+    tags.push(...seriesTags(data.series, data.series.zone));
   }
 
   // Add type-specific tags

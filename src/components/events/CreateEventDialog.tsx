@@ -8,6 +8,18 @@ import { EventAudienceFields } from "./EventAudienceFields";
 import { useCreateEnhancedEvent, useSendPrivateEventDetails, useRetryInvitations, buildPrivateDetailsMessage, invitationsComplete, type InvitationOutcome, getEventTypeInfo, EVENT_TYPES } from "@/hooks/useEvents";
 import { mergeInvitees, parseInvitees } from "@/lib/invitees";
 import { EMPTY_EVENT_FORM, eventInputOf, eventToForm, type EventFormData } from "@/lib/eventForm";
+import { changedFields, eventToEditForm, patchEvent, type EventField } from "@/lib/eventEdit";
+import {
+  MAX_SERIES_DATES, NO_SERIES, formatCalendarDate, localTimeZone, newSeriesToken, seriesOf, seriesPlanOf, seriesZoneOf,
+  type SeriesScope, type SeriesSettings,
+} from "@/lib/eventSeries";
+import {
+  newSeriesRun, seriesComplete, useReviseEvents, useSeriesEvents, useSeriesPublisher, type RevisionOutcome, type SeriesRun,
+} from "@/hooks/useEventSeries";
+import { EventSeriesFields } from "./EventSeriesFields";
+import { SeriesProgress } from "./SeriesProgress";
+import { SeriesScopeFields, affectedRecords } from "./SeriesScopeFields";
+import { RevisionResults } from "./RevisionResults";
 import type { NostrEvent } from "@nostrify/nostrify";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -30,6 +42,12 @@ interface CreateEventDialogProps {
    * is a new event: the source is never changed, and nothing is written until Create Event.
    */
   source?: NostrEvent;
+  /**
+   * An event of the logged-in organizer to change in place. The form opens with what the
+   * event publishes now, and saving rewrites only the fields that were changed, at the same
+   * address. For a date of a series the organizer chooses which dates the change applies to.
+   */
+  editing?: NostrEvent;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
 }
@@ -355,7 +373,7 @@ function FocusOnMount({ children }: { children: React.ReactNode }) {
   return <div ref={ref} tabIndex={-1} className="outline-none">{children}</div>;
 }
 
-export function CreateEventDialog({ children, tribeId, source, open: controlledOpen, onOpenChange }: CreateEventDialogProps) {
+export function CreateEventDialog({ children, tribeId, source, editing, open: controlledOpen, onOpenChange }: CreateEventDialogProps) {
   const { user } = useCurrentUser();
   const { mutateAsync: createEnhancedEvent, isPending: isCreating } = useCreateEnhancedEvent();
   const { mutateAsync: sendPrivateDetails, isPending: isSendingInvites } = useSendPrivateEventDetails();
@@ -370,17 +388,45 @@ export function CreateEventDialog({ children, tribeId, source, open: controlledO
   };
 
   const [formData, setFormData] = useState<EventFormData>(EMPTY_EVENT_FORM);
+  // The zone local times are read and written in: a series keeps the one it was created in.
+  const zone = (editing && seriesZoneOf(editing)) || localTimeZone();
+
+  // Repeat: the pattern chosen in the form and, once confirmed, what became of each date.
+  const [series, setSeries] = useState<SeriesSettings>(NO_SERIES);
+  const [seriesRun, setSeriesRun] = useState<SeriesRun | null>(null);
+  const [seriesBusy, setSeriesBusy] = useState(false);
+  const advanceSeries = useSeriesPublisher();
+  const plan = seriesPlanOf(series, formData.date, formData.time, zone);
+  const repeats = !editing && series.repeat !== 'none';
+
+  // Editing: which dates of a series the change applies to, and a result that was not complete.
+  const editingSeries = editing ? seriesOf(editing) : null;
+  const [scope, setScope] = useState<SeriesScope>('this');
+  const seriesDates = useSeriesEvents(editing, open && !!editingSeries);
+  const reviseEvents = useReviseEvents();
+  const [revisions, setRevisions] = useState<{ outcomes: RevisionOutcome[]; form: EventFormData; changed: Set<EventField> } | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const affected = editing ? affectedRecords(editing, scope, seriesDates.data) : null;
+
   // A copy starts from its source every time the form opens, never from an earlier draft.
   // Only on opening: the source being read again must not replace what is being typed.
   const wasOpen = useRef(false);
+  // What the form showed when an edit was opened: saving rewrites only what differs from it.
+  const openedWith = useRef<EventFormData>(EMPTY_EVENT_FORM);
   useEffect(() => {
-    if (open && !wasOpen.current && source) {
-      setFormData(eventToForm(source));
+    if (open && !wasOpen.current && (source || editing)) {
+      const initial = editing ? eventToEditForm(editing, zone) : eventToForm(source!);
+      openedWith.current = initial;
+      setFormData(initial);
       setInviteeEntry('');
       setInviteeProblems([]);
+      setSeries(NO_SERIES);
+      setScope('this');
+      setRevisions(null);
     }
     wasOpen.current = open;
-  }, [open, source]);
+  }, [open, source, editing, zone]);
+
   // Set when the event was published but some invitations didn't go through
   const [invitationRecovery, setInvitationRecovery] = useState<InvitationOutcome | null>(null);
   const { mutateAsync: retryInvitations, isPending: isRetryingInvites } = useRetryInvitations();
@@ -398,6 +444,10 @@ export function CreateEventDialog({ children, tribeId, source, open: controlledO
     setFormData(EMPTY_EVENT_FORM);
     setInviteeEntry('');
     setInviteeProblems([]);
+    setSeries(NO_SERIES);
+    setSeriesRun(null);
+    setRevisions(null);
+    setScope('this');
   };
 
   /**
@@ -479,46 +529,129 @@ export function CreateEventDialog({ children, tribeId, source, open: controlledO
 
     submitting.current = true;
     try {
-      const start = Math.floor(new Date(`${formData.date}T${formData.time}`).getTime() / 1000);
-      // Use full tribeId for the tribe link (format: pubkey:dTag)
-      const result = await createEnhancedEvent(eventInputOf(formData, tribeId, invitees, start));
-      if (formData.visibility === 'private' && formData.sendDMs && invitees.length) {
-        const invitation = {
-          eventId: result.eventId, eventTitle: formData.title.trim(), invitees,
-          privateDetails: formData.privateDetails.trim() || 'See you there!',
-          exactLocation: formData.exactLocation.trim() || formData.place.trim(), organizer: user.pubkey,
-        };
-        // The event is published from here on. Whatever happens to the invitations, the form
-        // must end in "done" or "retry the invitations", never in a state that publishes again.
-        const outcome = await sendPrivateDetails(invitation).catch((error): InvitationOutcome => ({
-          eventId: result.eventId,
-          message: buildPrivateDetailsMessage(invitation),
-          deliveries: [],
-          unprepared: invitees.map(recipient => ({ recipient, error: error instanceof Error ? error.message : String(error) })),
-        }));
-        if (!invitationsComplete(outcome)) {
-          // Keep the dialog (and the draft) open so only the missing invitations are retried
-          setInvitationRecovery(outcome);
-          toast({ title: 'Event published', description: 'Some invitations did not go through. You can retry them.', variant: 'destructive' });
-          return;
-        }
-        toast({ title: 'Event published', description: `Private details delivered to all ${outcome.deliveries.length} invitee(s).` });
+      if (editing) {
+        await saveEdit(invitees);
+      } else if (repeats) {
+        await publishSeries(invitees);
       } else {
-        toast({ title: 'Event published', description: 'Your event has been published.' });
+        await publishOne(Math.floor(new Date(`${formData.date}T${formData.time}`).getTime() / 1000), invitees);
       }
-      finish();
     } catch (error) {
-      console.error('❌ CATCH BLOCK - Error creating event:', error);
-      console.error('❌ Error stack:', error instanceof Error ? error.stack : 'No stack trace');
-      console.error('❌ Error type:', typeof error);
-      console.error('❌ Error details:', JSON.stringify(error, null, 2));
+      console.error('Error saving event:', error);
       toast({
         title: "Error",
-        description: `Failed to create event: ${error instanceof Error ? error.message : String(error)}`,
+        description: `Failed to ${editing ? 'save' : 'create'} event: ${error instanceof Error ? error.message : String(error)}`,
         variant: "destructive",
       });
     } finally {
       submitting.current = false;
+    }
+  };
+
+  /** The ordinary path: one event, then its invitations. */
+  const publishOne = async (start: number, invitees: string[]) => {
+    if (!user) return;
+    // Use full tribeId for the tribe link (format: pubkey:dTag)
+    const result = await createEnhancedEvent(eventInputOf(formData, tribeId, invitees, start));
+    if (formData.visibility === 'private' && formData.sendDMs && invitees.length) {
+      const invitation = {
+        eventId: result.eventId, eventTitle: formData.title.trim(), invitees,
+        privateDetails: formData.privateDetails.trim() || 'See you there!',
+        exactLocation: formData.exactLocation.trim() || formData.place.trim(), organizer: user.pubkey,
+      };
+      // The event is published from here on. Whatever happens to the invitations, the form
+      // must end in "done" or "retry the invitations", never in a state that publishes again.
+      const outcome = await sendPrivateDetails(invitation).catch((error): InvitationOutcome => ({
+        eventId: result.eventId,
+        message: buildPrivateDetailsMessage(invitation),
+        deliveries: [],
+        unprepared: invitees.map(recipient => ({ recipient, error: error instanceof Error ? error.message : String(error) })),
+      }));
+      if (!invitationsComplete(outcome)) {
+        // Keep the dialog (and the draft) open so only the missing invitations are retried
+        setInvitationRecovery(outcome);
+        toast({ title: 'Event published', description: 'Some invitations did not go through. You can retry them.', variant: 'destructive' });
+        return;
+      }
+      toast({ title: 'Event published', description: `Private details delivered to all ${outcome.deliveries.length} invitee(s).` });
+    } else {
+      toast({ title: 'Event published', description: 'Your event has been published.' });
+    }
+    finish();
+  };
+
+  /**
+   * A series: the previewed dates are frozen with one token and one address each, then sent
+   * one after the other. Nothing is written when the plan has a problem.
+   */
+  const publishSeries = async (invitees: string[]) => {
+    if (!user) return;
+    const { proposal, planned } = plan;
+    const refuse = (description: string) => toast({ title: 'Check the dates', description, variant: 'destructive' });
+    if (proposal.problem) return refuse(proposal.problem);
+    if (proposal.tooMany) return refuse(`A series can have at most ${MAX_SERIES_DATES} dates.`);
+    if (planned.length === 0) return refuse('Select at least one date.');
+    const shifted = planned.find(date => date.shifted);
+    if (shifted) return refuse(`${formData.time} does not exist on ${formatCalendarDate(shifted.date)} in ${zone}. Skip that date or choose another time.`);
+    // One date left is an ordinary event.
+    if (planned.length === 1) return publishOne(planned[0].start, invitees);
+
+    const run = newSeriesRun({
+      author: user.pubkey, tribe: tribeId, token: newSeriesToken(), zone, form: { ...formData }, invitees, planned,
+    });
+    await runSeries(run);
+  };
+
+  const runSeries = async (run: SeriesRun) => {
+    setSeriesRun(run);
+    setSeriesBusy(true);
+    try {
+      const result = await advanceSeries(run, setSeriesRun);
+      if (seriesComplete(result)) {
+        toast({ title: 'Series published', description: `All ${result.items.length} dates are published.` });
+        finish();
+      } else {
+        toast({ title: 'Series not finished', description: 'Some dates or invitations are missing. You can retry them.', variant: 'destructive' });
+      }
+    } finally {
+      setSeriesBusy(false);
+    }
+  };
+
+  /** Save an edit: only the fields that differ from what the form opened with, on each affected date. */
+  const saveEdit = async (invitees: string[]) => {
+    if (!editing) return;
+    const form = { ...formData, invitees };
+    const changed = changedFields(openedWith.current, form);
+    if (changed.size === 0) {
+      toast({ title: 'Nothing changed', description: 'The event is as it was.' });
+      finish();
+      return;
+    }
+    if (!affected) {
+      toast({ title: 'Error', description: 'The dates of this series are not loaded yet.', variant: 'destructive' });
+      return;
+    }
+    if (changed.has('date') && affected.length > 1) {
+      toast({ title: 'Error', description: 'A new date can only be given to one date at a time. Choose "This date".', variant: 'destructive' });
+      return;
+    }
+    await applyEdit(affected.map(member => member.event), form, changed);
+  };
+
+  const applyEdit = async (records: NostrEvent[], form: EventFormData, changed: Set<EventField>, earlier: RevisionOutcome[] = []) => {
+    setSavingEdit(true);
+    try {
+      const outcomes = [...earlier, ...await reviseEvents(records, record => patchEvent(record, form, changed, zone))];
+      if (outcomes.every(outcome => outcome.status === 'saved')) {
+        toast({ title: 'Changes saved', description: outcomes.length === 1 ? 'The event was updated.' : `${outcomes.length} dates were updated.` });
+        finish();
+      } else {
+        setRevisions({ outcomes, form, changed });
+        toast({ title: 'Not every date was changed', description: 'See which dates were saved, and retry the rest.', variant: 'destructive' });
+      }
+    } finally {
+      setSavingEdit(false);
     }
   };
 
@@ -551,7 +684,16 @@ export function CreateEventDialog({ children, tribeId, source, open: controlledO
 
 
   return (
-    <Dialog open={open} onOpenChange={(next) => next ? setOpen(true) : (invitationRecovery ? finish() : dismiss())}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (next) return setOpen(true);
+        // A series that is being sent, or was left unfinished, is closed only with its own button.
+        if (seriesBusy || savingEdit || seriesRun) return;
+        if (invitationRecovery || revisions || editing) finish();
+        else dismiss();
+      }}
+    >
       {children && (
         <DialogTrigger asChild>
           {children}
@@ -559,7 +701,13 @@ export function CreateEventDialog({ children, tribeId, source, open: controlledO
       )}
       <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>{source ? 'Duplicate Event' : 'Create New Event 📅'}</DialogTitle>
+          <DialogTitle>{editing ? 'Edit Event' : source ? 'Duplicate Event' : 'Create New Event 📅'}</DialogTitle>
+          {editing && (
+            <DialogDescription>
+              Saving rewrites only what you change, at the same address, so RSVPs, sign-ups and discussion stay with the
+              event. No invitation is sent.
+            </DialogDescription>
+          )}
           {source && (
             <DialogDescription>
               A new event copied from “{source.tags.find(([name]) => name === 'title')?.[1] ?? 'this event'}”. Choose its
@@ -569,7 +717,28 @@ export function CreateEventDialog({ children, tribeId, source, open: controlledO
           )}
         </DialogHeader>
 
-        {invitationRecovery ? (
+        {seriesRun ? (
+          <FocusOnMount>
+            <SeriesProgress run={seriesRun} busy={seriesBusy} onRetry={() => { void runSeries(seriesRun); }} onClose={finish} />
+          </FocusOnMount>
+        ) : revisions ? (
+          <FocusOnMount>
+            <RevisionResults
+              outcomes={revisions.outcomes}
+              zone={zone}
+              outcome="changed"
+              busy={savingEdit}
+              onClose={finish}
+              onRetry={() => {
+                const saved = revisions.outcomes.filter(outcome => outcome.status === 'saved');
+                const rest = revisions.outcomes.filter(outcome => outcome.status !== 'saved').map(outcome => outcome.record);
+                void applyEdit(rest, revisions.form, revisions.changed, saved).catch((error) => {
+                  toast({ title: 'Error', description: error instanceof Error ? error.message : String(error), variant: 'destructive' });
+                });
+              }}
+            />
+          </FocusOnMount>
+        ) : invitationRecovery ? (
           <FocusOnMount>
             <InvitationRecovery
               outcome={invitationRecovery}
@@ -730,7 +899,9 @@ export function CreateEventDialog({ children, tribeId, source, open: controlledO
                     type="date"
                     value={formData.date}
                     onChange={(e) => setFormData(prev => ({ ...prev, date: e.target.value }))}
-                    min={today}
+                    min={editing ? undefined : today}
+                    disabled={!!editing && scope !== 'this'}
+                    aria-describedby={editing && scope !== 'this' ? 'event-date-hint' : undefined}
                     className="pl-10"
                     required
                   />
@@ -753,6 +924,16 @@ export function CreateEventDialog({ children, tribeId, source, open: controlledO
               </div>
             </div>
 
+            {editing && scope !== 'this' && (
+              <p id="event-date-hint" className="text-xs text-muted-foreground">
+                Each date keeps its own day. A new time applies to every affected date at that local time. To move one
+                date, choose "This date".
+              </p>
+            )}
+            {editing && editingSeries && (
+              <p className="text-xs text-muted-foreground">Times are local to {zone}, the zone this series was created in.</p>
+            )}
+
             <div className="space-y-2">
               <Label htmlFor="event-duration">Duration (minutes)</Label>
               <Input
@@ -765,6 +946,22 @@ export function CreateEventDialog({ children, tribeId, source, open: controlledO
                 max="480"
               />
             </div>
+
+            {!editing && (
+              <EventSeriesFields
+                value={series}
+                onChange={(patch) => setSeries(prev => ({ ...prev, ...patch }))}
+                anchor={formData.date}
+                time={formData.time}
+                zone={zone}
+                proposal={plan.proposal}
+                planned={plan.planned}
+                inviteesPerDate={formData.visibility === 'private' && formData.sendDMs ? formData.invitees.length : 0}
+              />
+            )}
+            {editing && editingSeries && (
+              <SeriesScopeFields event={editing} scope={scope} onScopeChange={setScope} dates={seriesDates} zone={zone} outcome="changed" />
+            )}
           </div>
 
           {/* Location */}
@@ -834,6 +1031,7 @@ export function CreateEventDialog({ children, tribeId, source, open: controlledO
             onAdd={() => { addInvitees(); inviteInputRef.current?.focus(); }}
             problems={inviteeProblems}
             inviteInputRef={inviteInputRef}
+            messaging={!editing}
           />
 
           <PublicFieldsNotice
@@ -847,15 +1045,20 @@ export function CreateEventDialog({ children, tribeId, source, open: controlledO
           />
 
           <div className="flex gap-2">
-            <Button type="button" variant="outline" onClick={dismiss} className="flex-1">
+            <Button type="button" variant="outline" onClick={editing ? finish : dismiss} className="flex-1" disabled={savingEdit}>
               Cancel
             </Button>
             <Button
               type="submit"
-              disabled={isCreating || isSendingInvites || isUploading}
+              disabled={isCreating || isSendingInvites || isUploading || savingEdit || (!!editing && !affected)}
               className="flex-1"
             >
-              {isCreating ? (
+              {savingEdit ? (
+                <>
+                  <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                  Saving...
+                </>
+              ) : isCreating ? (
                 <>
                   <Loader2 className="h-4 w-4 mr-2 animate-spin" />
                   Creating...
@@ -865,6 +1068,10 @@ export function CreateEventDialog({ children, tribeId, source, open: controlledO
                   <Loader2 className="h-4 w-4 mr-2 animate-spin" />
                   Sending invitations...
                 </>
+              ) : editing ? (
+                affected && affected.length > 1 ? `Save ${affected.length} dates` : 'Save changes'
+              ) : repeats && plan.planned.length > 1 ? (
+                `Create ${plan.planned.length} events`
               ) : (
                 'Create Event'
               )}

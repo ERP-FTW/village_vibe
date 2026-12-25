@@ -34,6 +34,11 @@ interface EventAudienceFieldsProps {
   /** What was wrong with the last entry, one sentence each. */
   problems: string[];
   inviteInputRef: RefObject<HTMLTextAreaElement>;
+  /**
+   * False while editing a published event: the invitee list can change, but nothing is
+   * sent, so the fields for the encrypted invitation are not offered.
+   */
+  messaging?: boolean;
 }
 
 const AUDIENCES: Array<{ value: EventVisibility; label: string; hint: string }> = [
@@ -64,7 +69,7 @@ function Invitee({ pubkey, onRemove }: { pubkey: string; onRemove: () => void })
  * The wording never promises a confidential event: the listing and the invitee list are
  * public on Nostr. Only the two fields in the lock box stay out of the published event.
  */
-export function EventAudienceFields({ value, onChange, entry, onEntryChange, onAdd, problems, inviteInputRef }: EventAudienceFieldsProps) {
+export function EventAudienceFields({ value, onChange, entry, onEntryChange, onAdd, problems, inviteInputRef, messaging = true }: EventAudienceFieldsProps) {
   const invited = value.visibility === 'private';
   return (
     <div className="space-y-4">
@@ -145,6 +150,12 @@ export function EventAudienceFields({ value, onChange, entry, onEntryChange, onA
             )}
           </div>
 
+          {!messaging ? (
+            <p className="rounded-md border border-dashed p-3 text-xs text-muted-foreground">
+              Saving changes does not send any invitation. People you add here are named on the public listing;
+              tell them yourself, for example from Messages.
+            </p>
+          ) : (
           <div className="space-y-3 rounded-md border border-dashed p-3">
             <p className="flex items-center gap-1.5 text-sm font-medium">
               <Lock className="h-3.5 w-3.5" aria-hidden="true" />
@@ -194,6 +205,7 @@ export function EventAudienceFields({ value, onChange, entry, onEntryChange, onA
               </p>
             )}
           </div>
+          )}
         </>
       )}
     </div>

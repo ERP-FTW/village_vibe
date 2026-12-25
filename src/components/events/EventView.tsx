@@ -3,6 +3,8 @@ import { useEvent, useEventRSVPs, useUserRSVP, useEventAttendance } from "@/hook
 import { useCurrentUser } from "@/hooks/useCurrentUser";
 import { EventHeader } from "./EventHeader";
 import { EventHostActions } from "./EventHostActions";
+import { EventSeriesDates } from "./EventSeriesDates";
+import { isEventCanceled } from "@/lib/eventSeries";
 import { EventRSVP } from "./EventRSVP";
 import { EventAttendeeList } from "./EventAttendeeList";
 import { EventCheckIn } from "./EventCheckIn";
@@ -166,6 +168,8 @@ function EventDetails({ event, eventId }: { event: NostrEvent; eventId: string }
 
   // Check if user is the event host
   const isHost = user?.pubkey === event.pubkey;
+  // A canceled event keeps its page and history; only new RSVPs and check-ins are closed.
+  const canceled = isEventCanceled(event);
 
   // The viewer's own answer is read separately (the attendee read is capped and can lag),
   // so it is added here: the list then agrees with the header and the RSVP card. The list
@@ -174,7 +178,9 @@ function EventDetails({ event, eventId }: { event: NostrEvent; eventId: string }
 
   return (
     <div className="max-w-6xl mx-auto space-y-8">
-      <EventHeader event={event} userRSVP={userRSVP} actions={isHost ? <EventHostActions event={event} /> : undefined} />
+      <EventHeader event={event} userRSVP={userRSVP} actions={isHost ? <EventHostActions event={event} /> : undefined}>
+        <EventSeriesDates event={event} />
+      </EventHeader>
 
       {/* The one RSVP control on the page, first after the header at every width. */}
       <EventRSVP event={event} eventId={eventId} />
@@ -195,7 +201,7 @@ function EventDetails({ event, eventId }: { event: NostrEvent; eventId: string }
               <MessageCircle className="h-4 w-4" />
               Discussion
             </TabsTrigger>
-            {isHost && (
+            {isHost && !canceled && (
               <TabsTrigger value="checkin" className="flex items-center gap-2">
                 <QrCode className="h-4 w-4" />
                 Check-In
@@ -219,15 +225,19 @@ function EventDetails({ event, eventId }: { event: NostrEvent; eventId: string }
               />
             </div>
             <div className="lg:col-span-1">
-              <AttendeeCheckIn
-                event={event}
-                eventId={eventId}
-              />
+              {canceled ? (
+                <p className="rounded-lg border p-4 text-sm text-muted-foreground">Check-in is closed: this event was canceled.</p>
+              ) : (
+                <AttendeeCheckIn
+                  event={event}
+                  eventId={eventId}
+                />
+              )}
             </div>
           </div>
         </TabsContent>
 
-        {isHost && (
+        {isHost && !canceled && (
           <TabsContent value="checkin">
             <EventCheckIn eventId={eventId} event={event} />
           </TabsContent>

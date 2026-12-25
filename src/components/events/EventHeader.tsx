@@ -6,15 +6,18 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Calendar, MapPin, Share2 } from "lucide-react";
 import { EventAudienceBadge } from "./EventAudienceBadge";
+import { isEventCanceled } from "@/lib/eventSeries";
 
 interface EventHeaderProps {
   event: NostrEvent;
   userRSVP?: NostrEvent | null;
   /** Shown beside Share: what the organizer can do with the event. */
   actions?: React.ReactNode;
+  /** Shown under the date and place (the series' other dates). */
+  children?: React.ReactNode;
 }
 
-export function EventHeader({ event, userRSVP, actions }: EventHeaderProps) {
+export function EventHeader({ event, userRSVP, actions, children }: EventHeaderProps) {
   const dTag = event.tags.find(([name]) => name === 'd')?.[1] || '';
   const titleTag = event.tags.find(([name]) => name === 'title')?.[1];
   const summaryTag = event.tags.find(([name]) => name === 'summary')?.[1];
@@ -121,6 +124,9 @@ export function EventHeader({ event, userRSVP, actions }: EventHeaderProps) {
                 <div className="flex flex-wrap items-center gap-3">
                   <h1 className="text-3xl font-bold">{eventTitle}</h1>
                   <EventAudienceBadge event={event} />
+                  {isEventCanceled(event) && (
+                    <Badge variant="destructive">Canceled</Badge>
+                  )}
                   {isPast && (
                     <Badge variant="secondary">Past Event</Badge>
                   )}
@@ -171,6 +177,8 @@ export function EventHeader({ event, userRSVP, actions }: EventHeaderProps) {
                 </div>
               )}
             </div>
+
+            {children}
 
             {/* Event Description */}
             {event.content && (

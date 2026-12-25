@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { EventModerationDialog } from "./EventModerationDialog";
 import { EventAudienceBadge } from "./EventAudienceBadge";
+import { isEventCanceled } from "@/lib/eventSeries";
 import { TribeName } from '@/components/tribes/TribeName';
 // import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Calendar, MapPin, Clock, Users, MoreHorizontal } from "lucide-react";
@@ -87,6 +88,9 @@ export function EventCard({ event, isPast = false, showModerationActions = false
             <div className="flex items-start justify-between gap-2">
               <h3 className="font-semibold line-clamp-2 flex-1">{eventTitle}</h3>
               <EventAudienceBadge event={event} className="text-xs" />
+              {isEventCanceled(event) && (
+                <Badge variant="destructive" className="text-xs">Canceled</Badge>
+              )}
               {isPast && (
                 <Badge variant="secondary" className="text-xs">
                   Past

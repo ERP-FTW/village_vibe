@@ -37,6 +37,8 @@ export const TRIBE_PUBLIC_FIELDS: PublicField[] = [
 export const EVENT_PUBLIC_FIELDS: PublicField[] = [
   { label: 'Title, summary and description', tags: ['title', 'summary'], content: true },
   { label: 'Date, time and duration', tags: ['start', 'end'] },
+  { label: 'For a repeating event: that it is one of a series, its place in it, and your time zone', tags: ['series', 'start_tzid'] },
+  { label: 'Whether the event was canceled, and that it was edited', tags: ['status', 'supersedes'] },
   { label: 'Location, and the approximate area if you share one', tags: ['place', 'g'] },
   { label: 'Image', tags: ['image'] },
   {

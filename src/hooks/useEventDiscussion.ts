@@ -1,6 +1,7 @@
 import { NKinds, NostrEvent, NostrFilter } from '@nostrify/nostrify';
 import { useNostr } from '@nostrify/react';
 import { useQuery } from '@tanstack/react-query';
+import { revisionIds } from '@/lib/eventSeries';
 
 export function useEventDiscussion(event: NostrEvent, limit?: number) {
   const { nostr } = useNostr();
@@ -36,10 +37,13 @@ export function useEventDiscussion(event: NostrEvent, limit?: number) {
         '#a': [eventCoord],
       });
 
-      // 3. Regular notes that reply to the event directly via 'e' tag
+      // 3. Regular notes that reply to the event directly via 'e' tag. Such a note names one
+      // signed revision, and an edit gives the event a new id, so the revisions this event
+      // replaced are looked up too.
+      const revisions = revisionIds(event);
       filters.push({
         kinds: [1],
-        '#e': [event.id],
+        '#e': revisions,
       });
 
       // Add limit to each filter
@@ -71,8 +75,8 @@ export function useEventDiscussion(event: NostrEvent, limit?: number) {
         const eTag = getTagValue(comment, 'e');
         const aTag = getTagValue(comment, 'a');
 
-        // Direct replies to this event via 'e' tag
-        if (eTag === event.id) {
+        // Direct replies to this event (any known revision of it) via 'e' tag
+        if (eTag && revisions.includes(eTag)) {
           return true;
         }
 

@@ -4,6 +4,7 @@ import { useNostr } from '@nostrify/react';
 import { useQuery, useMutation, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { useTribe } from './useTribes';
 import { tribeMembers, tribeModerators } from '@/lib/tribes';
+import { revisionIds } from '@/lib/eventSeries';
 import { useCallback, useMemo } from 'react';
 import type { NostrEvent } from '@nostrify/nostrify';
 
@@ -668,8 +669,9 @@ export function useEventCoordinationData(event: NostrEvent): UseQueryResult<Even
         [
           // Primary: stable addressable coordinate (works across revisions)
           { kinds: ALL_COORDINATION_KINDS, '#a': [eventAddress], limit: 500 },
-          // Fallback: legacy records that only carried an `e` tag
-          { kinds: ALL_COORDINATION_KINDS, '#e': [event.id], limit: 500 },
+          // Fallback: legacy records that only carried an `e` tag. An edit gives the event a
+          // new id, so the revisions it replaced are looked up as well.
+          { kinds: ALL_COORDINATION_KINDS, '#e': revisionIds(event), limit: 500 },
         ],
         { signal: c.signal },
       );

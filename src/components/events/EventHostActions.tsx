@@ -1,12 +1,14 @@
 import { useState } from "react";
 import type { NostrEvent } from "@nostrify/nostrify";
-import { Copy, Loader2, Settings2 } from "lucide-react";
+import { Ban, Copy, Loader2, Pencil, Settings2 } from "lucide-react";
 import { useCurrentUser } from "@/hooks/useCurrentUser";
 import { useMyTribes, useTribe } from "@/hooks/useTribes";
 import { eventTribeId } from "@/lib/eventVisibility";
 import { canCreateTribeEvents, tribeIdOf } from "@/lib/tribes";
 import { shortNpub } from "@/lib/npub";
+import { isEventCanceled } from "@/lib/eventSeries";
 import { CreateEventDialog } from "./CreateEventDialog";
+import { CancelEventDialog } from "./CancelEventDialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
@@ -17,8 +19,13 @@ import {
 export function EventHostActions({ event }: { event: NostrEvent }) {
   const { user } = useCurrentUser();
   const [duplicating, setDuplicating] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [canceling, setCanceling] = useState(false);
 
   if (!user || user.pubkey !== event.pubkey) return null;
+  // Only this app's own event kind is changed in place. A calendar record written elsewhere
+  // (kind 31923) can be copied, never edited or canceled from here.
+  const editable = event.kind === 36959;
 
   return (
     <>
@@ -30,12 +37,29 @@ export function EventHostActions({ event }: { event: NostrEvent }) {
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
+          {editable && (
+            <DropdownMenuItem onSelect={() => setEditing(true)}>
+              <Pencil className="h-4 w-4 mr-2" aria-hidden="true" />
+              Edit event
+            </DropdownMenuItem>
+          )}
           <DropdownMenuItem onSelect={() => setDuplicating(true)}>
             <Copy className="h-4 w-4 mr-2" aria-hidden="true" />
             Duplicate event
           </DropdownMenuItem>
+          {editable && !isEventCanceled(event) && (
+            <DropdownMenuItem onSelect={() => setCanceling(true)} className="text-destructive focus:text-destructive">
+              <Ban className="h-4 w-4 mr-2" aria-hidden="true" />
+              Cancel event
+            </DropdownMenuItem>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
+
+      {editing && (
+        <CreateEventDialog tribeId={eventTribeId(event) ?? ''} editing={event} open onOpenChange={(open) => { if (!open) setEditing(false); }} />
+      )}
+      {canceling && <CancelEventDialog event={event} onClose={() => setCanceling(false)} />}
 
       {/* Mounted only while in use, so nothing is read for it until Duplicate is chosen. */}
       {duplicating && <DuplicateEvent source={event} onClose={() => setDuplicating(false)} />}

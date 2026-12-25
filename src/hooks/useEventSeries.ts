@@ -16,7 +16,8 @@ import { dropHidden } from '@/lib/moderation';
 import { tribeModerators } from '@/lib/tribes';
 import { shortNpub } from '@/lib/npub';
 import {
-  formatCalendarDate, seriesDTag, seriesDTags, seriesMembers, seriesOf, type PlannedDate, type SeriesMember,
+  formatCalendarDate, scopeMembers, seriesDTag, seriesDTags, seriesMembers, seriesOf,
+  type PlannedDate, type SeriesMember, type SeriesScope,
 } from '@/lib/eventSeries';
 
 const describe = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -289,4 +290,10 @@ export function useReviseEvents() {
     }
     return outcomes;
   }, [nostr, publish, queryClient]);
+}
+
+/** The records a change with `scope` applies to, or null while the series is not known. */
+export function affectedRecords(event: NostrEvent, scope: SeriesScope, dates: SeriesDates | undefined): SeriesMember[] | null {
+  if (scope === 'this' || !seriesOf(event)) return scopeMembers(event, dates?.all ?? [], 'this');
+  return dates ? scopeMembers(event, dates.all, scope) : null;
 }

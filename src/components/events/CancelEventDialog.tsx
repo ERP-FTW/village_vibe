@@ -8,7 +8,8 @@ import { useToast } from "@/hooks/useToast";
 import { cancelEvent } from "@/lib/eventEdit";
 import { localTimeZone, seriesOf, seriesZoneOf, type SeriesScope } from "@/lib/eventSeries";
 import { RevisionResults } from "./RevisionResults";
-import { SeriesScopeFields, affectedRecords } from "./SeriesScopeFields";
+import { SeriesScopeFields } from "./SeriesScopeFields";
+import { affectedRecords } from "@/hooks/useEventSeries";
 
 interface CancelEventDialogProps {
   event: NostrEvent;

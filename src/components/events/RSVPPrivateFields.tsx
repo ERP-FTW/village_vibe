@@ -1,6 +1,5 @@
 import type { ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import type { UseQueryResult } from '@tanstack/react-query';
 import { ChevronDown, Loader2, Lock, RefreshCw, RotateCcw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
@@ -12,21 +11,7 @@ import { PrivateInboxSetup } from '@/components/events/PrivateInboxSetup';
 import type { MessageDelivery } from '@/lib/dmDelivery';
 import { MAX_ANSWER, NO, YES, type EventQuestion } from '@/lib/eventQuestions';
 import { npubOf, shortNpub } from '@/lib/npub';
-import { MAX_PRIVATE_NOTE } from '@/lib/privateRsvp';
-
-/** Why a private message can or cannot be sent to the organizer right now. */
-export type PrivateChannel =
-  | { state: 'ready' }
-  | { state: 'checking' }
-  | { state: 'unsupported' }
-  | { state: 'no-inbox' }
-  | { state: 'lookup-failed'; error: string };
-
-export function privateChannelOf(canEncrypt: boolean, inbox: Pick<UseQueryResult<string[], Error>, 'data' | 'error' | 'isError'>): PrivateChannel {
-  if (!canEncrypt) return { state: 'unsupported' };
-  if (inbox.data === undefined) return inbox.isError ? { state: 'lookup-failed', error: inbox.error?.message ?? 'no answer' } : { state: 'checking' };
-  return inbox.data.length ? { state: 'ready' } : { state: 'no-inbox' };
-}
+import { MAX_PRIVATE_NOTE, type PrivateChannel } from '@/lib/privateRsvp';
 
 interface PrivateNoteSectionProps {
   hostPubkey: string;

@@ -9,12 +9,12 @@ import { useDmOutbox, useRetryDirectMessage, useSendDirectMessage } from "@/hook
 import { messageIdOf } from "@/lib/dmDelivery";
 import { genUserName } from "@/lib/genUserName";
 import { supportsNip17 } from "@/lib/nip17";
-import { buildPrivateRsvpMessage, hasPrivateContent } from "@/lib/privateRsvp";
+import { buildPrivateRsvpMessage, hasPrivateContent, privateChannelOf } from "@/lib/privateRsvp";
 import { eventQuestionsOf, privateAnswersOf, unansweredRequired } from "@/lib/eventQuestions";
 import { isNewerRSVP, nextRSVPTimestamp, rsvpStatusOf, type RSVPStatus } from "@/lib/rsvp";
 import { isEventCanceled } from "@/lib/eventSeries";
 import {
-  HostPrivateReplies, PrivateMessageStatus, PrivateNoteSection, RSVPQuestionFields, privateChannelOf, type PrivateAttempt,
+  HostPrivateReplies, PrivateMessageStatus, PrivateNoteSection, RSVPQuestionFields, type PrivateAttempt,
 } from "@/components/events/RSVPPrivateFields";
 import { LoginArea } from "@/components/auth/LoginArea";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";

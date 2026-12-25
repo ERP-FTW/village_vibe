@@ -19,7 +19,8 @@ import {
 } from "@/hooks/useEventSeries";
 import { EventSeriesFields } from "./EventSeriesFields";
 import { SeriesProgress } from "./SeriesProgress";
-import { SeriesScopeFields, affectedRecords } from "./SeriesScopeFields";
+import { SeriesScopeFields } from "./SeriesScopeFields";
+import { affectedRecords } from "@/hooks/useEventSeries";
 import { RevisionResults } from "./RevisionResults";
 import type { NostrEvent } from "@nostrify/nostrify";
 import { useInboxRelays } from "@/hooks/useInboxRelays";

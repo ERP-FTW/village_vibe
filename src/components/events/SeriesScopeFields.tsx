@@ -3,10 +3,8 @@ import { Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
-import type { SeriesDates } from "@/hooks/useEventSeries";
-import {
-  formatCalendarDate, isEventCanceled, localDateTimeIn, scopeMembers, seriesOf, type SeriesMember, type SeriesScope,
-} from "@/lib/eventSeries";
+import { affectedRecords, type SeriesDates } from "@/hooks/useEventSeries";
+import { formatCalendarDate, isEventCanceled, localDateTimeIn, seriesOf, type SeriesScope } from "@/lib/eventSeries";
 
 const SCOPES: Array<{ value: SeriesScope; label: string }> = [
   { value: 'this', label: 'This date' },
@@ -24,12 +22,6 @@ interface SeriesScopeFieldsProps {
   zone: string;
   /** "changed" or "canceled": what will happen to the affected dates. */
   outcome: string;
-}
-
-/** The records a change with `scope` applies to, or null while the series is not known. */
-export function affectedRecords(event: NostrEvent, scope: SeriesScope, dates: SeriesDates | undefined): SeriesMember[] | null {
-  if (scope === 'this' || !seriesOf(event)) return scopeMembers(event, dates?.all ?? [], 'this');
-  return dates ? scopeMembers(event, dates.all, scope) : null;
 }
 
 /**

@@ -61,3 +61,20 @@ export function buildPrivateRsvpMessage(input: {
   lines.push('', 'Sent with an RSVP in Village Vibe. Only the two of us can read this message.');
   return lines.join('\n');
 }
+
+/** Why a private message can or cannot be sent to the organizer right now. */
+export type PrivateChannel =
+  | { state: 'ready' }
+  | { state: 'checking' }
+  | { state: 'unsupported' }
+  | { state: 'no-inbox' }
+  | { state: 'lookup-failed'; error: string };
+
+/** From whether the account can encrypt (NIP-44) and what the organizer's inbox lookup says. */
+export function privateChannelOf(
+  canEncrypt: boolean, inbox: { data?: string[]; error?: Error | null; isError: boolean },
+): PrivateChannel {
+  if (!canEncrypt) return { state: 'unsupported' };
+  if (inbox.data === undefined) return inbox.isError ? { state: 'lookup-failed', error: inbox.error?.message ?? 'no answer' } : { state: 'checking' };
+  return inbox.data.length ? { state: 'ready' } : { state: 'no-inbox' };
+}

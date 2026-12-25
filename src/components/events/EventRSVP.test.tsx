@@ -151,6 +151,24 @@ describe('what the card offers', () => {
     expect(within(rsvp).queryByText('Checking your RSVP…')).not.toBeInTheDocument();
   });
 
+  it('gives the organizer nothing to tap either while their own answer is being checked', async () => {
+    let release = () => {};
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    relay.beforeQuery = filters => (isOwnRead(filters) ? gate : undefined);
+    saveLogins(STORAGE_KEY, [A]);
+    mount();
+
+    const rsvp = await card();
+    expect(await within(rsvp).findByText('Checking your RSVP…')).toBeInTheDocument();
+    await screen.findByText('No RSVPs yet');
+    // Not even the organizer's "Private replies from guests" disclosure, with its inbox setup.
+    expect(within(rsvp).queryAllByRole('button')).toEqual([]);
+
+    release();
+    await waitFor(() => expect(choices()).toHaveLength(3));
+    expect(within(rsvp).getByRole('button', { name: 'Private replies from guests' })).toBeInTheDocument();
+  });
+
   it('offers Retry when the personal read fails, never the answers', async () => {
     relay.seed(savedRSVP(B, 'accepted', 'See you there'));
     relay.beforeQuery = (filters) => {

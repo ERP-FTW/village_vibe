@@ -125,7 +125,9 @@ export function EventRSVP({ event, eventId }: EventRSVPProps) {
               Checking your RSVP…
             </p>
           )}
-          {user?.pubkey === event.pubkey && !canceled && !isPast && (
+          {/* Not while the organizer's own answer is still being checked, or could not be read:
+              that state offers no controls at all. */}
+          {user?.pubkey === event.pubkey && !canceled && !isPast && saved !== undefined && (
             <HostPrivateReplies open={hostRepliesOpen} onOpenChange={setHostRepliesOpen} />
           )}
         </CardContent>

@@ -72,7 +72,8 @@ export function isDeliveryComplete(delivery: MessageDelivery): boolean {
   return delivery.recipient.status === 'delivered' && (delivery.senderCopy === null || delivery.senderCopy.status === 'delivered');
 }
 
-function describeError(error: unknown): string {
+/** Why a publish failed, in the first relay's own words rather than the wrapper's. */
+export function describeError(error: unknown): string {
   // Promise.any's AggregateError (from publishing to several relays)
   if (error && typeof error === 'object' && 'errors' in error && Array.isArray(error.errors)) {
     return describeError(error.errors[0] ?? 'every relay rejected it');

@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { generateSecretKey, getPublicKey } from 'nostr-tools';
 import { NSecSigner, type NostrEvent, type NostrSigner } from '@nostrify/nostrify';
 import {
+  describeError,
   deliverMissing, deliveryStatusText, forgetInboxLookup, lookupInboxesCached, newDelivery, prepareDirectMessage,
   PrivateDeliveryUnavailableError, type DeliveryRelays,
 } from '@/lib/dmDelivery';
@@ -149,6 +150,17 @@ describe('direct message delivery', () => {
     const retried = await deliverMissing(fake.relays, failed);
     expect(retried.recipient.status).toBe('delivered');
     expect(prepared.protocol === 'nip04' && fake.published.map(p => p.event.id)).toEqual([prepared.protocol === 'nip04' && prepared.event.id]);
+  });
+});
+
+describe('why a publish failed', () => {
+  it('gives the first relay\'s own reason when every relay refused', () => {
+    // What Promise.any rejects with: an error that carries one error per relay.
+    const allRefused = (errors: unknown[]) => Object.assign(new Error('All promises were rejected'), { errors });
+    expect(describeError(allRefused([new Error('blocked: not on the allow list'), new Error('rate-limited')]))).toBe('blocked: not on the allow list');
+    expect(describeError(allRefused([]))).toBe('every relay rejected it');
+    expect(describeError(new DOMException('The signal has been aborted', 'AbortError'))).toBe('timed out');
+    expect(describeError(new Error('relay unavailable'))).toBe('relay unavailable');
   });
 });
 

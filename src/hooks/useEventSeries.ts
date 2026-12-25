@@ -12,6 +12,7 @@ import { eventInputOf, type EventFormData } from '@/lib/eventForm';
 import type { EventRevision } from '@/lib/eventEdit';
 import { eventAccess, eventTribeId } from '@/lib/eventVisibility';
 import { invitationsComplete, type InvitationOutcome } from '@/lib/invitations';
+import { describeError } from '@/lib/dmDelivery';
 import { dropHidden } from '@/lib/moderation';
 import { tribeModerators } from '@/lib/tribes';
 import { shortNpub } from '@/lib/npub';
@@ -20,7 +21,8 @@ import {
   type PlannedDate, type SeriesMember, type SeriesScope,
 } from '@/lib/eventSeries';
 
-const describe = (error: unknown) => (error instanceof Error ? error.message : String(error));
+// A publish goes to several relays; say why the first one refused, not "All promises were rejected".
+const describe = describeError;
 const dTagOf = (event: NostrEvent) => event.tags.find(([name]) => name === 'd')?.[1] ?? '';
 
 // --- reading the other dates ---------------------------------------------------------------------

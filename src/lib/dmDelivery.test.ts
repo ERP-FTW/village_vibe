@@ -3,7 +3,11 @@
 import { describe, expect, it } from 'vitest';
 import { generateSecretKey, getPublicKey } from 'nostr-tools';
 import { NSecSigner, type NostrEvent, type NostrSigner } from '@nostrify/nostrify';
-import { deliverMissing, lookupInboxesCached, newDelivery, prepareDirectMessage, type DeliveryRelays } from '@/lib/dmDelivery';
+import {
+  deliverMissing, deliveryStatusText, forgetInboxLookup, lookupInboxesCached, newDelivery, prepareDirectMessage,
+  PrivateDeliveryUnavailableError, type DeliveryRelays,
+} from '@/lib/dmDelivery';
+import { unwrapDirectMessage } from '@/lib/nip17';
 import { invitationsComplete, retryInvitations, sendInvitations } from '@/lib/invitations';
 
 const senderKey = generateSecretKey();
@@ -145,6 +149,101 @@ describe('direct message delivery', () => {
     const retried = await deliverMissing(fake.relays, failed);
     expect(retried.recipient.status).toBe('delivered');
     expect(prepared.protocol === 'nip04' && fake.published.map(p => p.event.id)).toEqual([prepared.protocol === 'nip04' && prepared.event.id]);
+  });
+});
+
+describe('the inbox-only policy (private RSVP notes and answers)', () => {
+  const POLICY = 'nip17-inbox';
+
+  it('sends nothing to someone without an inbox, and delivers to it once they have one', async () => {
+    const recipient = person();
+    const inboxes: Record<string, string[]> = { [sender]: [SENDER_INBOX] };
+    const fake = fakeRelays({ inboxes });
+    const prepared = await prepareDirectMessage(signer, sender, recipient, 'allergic to nuts', POLICY);
+
+    const first = await deliverMissing(fake.relays, newDelivery(prepared, POLICY));
+    expect(first.recipient).toMatchObject({ status: 'failed', reason: 'no-inbox' });
+    expect(first.senderCopy).toEqual({ status: 'pending' });
+    // Not even to the app's relays, which is where an ordinary message would have gone.
+    expect(fake.published).toEqual([]);
+    expect(deliveryStatusText(first).text).toBe('Not delivered: they have not set up a private inbox (NIP-17), so nothing was sent.');
+
+    // They set one up. The remembered "none" is not trusted: the retry looks again.
+    inboxes[recipient] = [INBOX];
+    const retried = await deliverMissing(fake.relays, first);
+    expect(retried.policy).toBe(POLICY);
+    expect(retried.recipient).toEqual({ status: 'delivered', via: 'inbox' });
+    expect(retried.senderCopy).toEqual({ status: 'delivered', via: 'inbox' });
+    expect(fake.published.map(p => p.relays)).toEqual([[INBOX], [SENDER_INBOX]]);
+    expect(fake.lookups()).toBe(2);
+  });
+
+  it('keeps no sender copy on the app relays, and never sends the recipient a second copy for that', async () => {
+    const recipientKey = generateSecretKey();
+    const reader = getPublicKey(recipientKey);
+    const inboxes: Record<string, string[]> = { [reader]: [INBOX] };
+    const fake = fakeRelays({ inboxes });
+    const prepared = await prepareDirectMessage(signer, sender, reader, 'allergic to nuts', POLICY);
+    if (prepared.protocol !== 'nip17') throw new Error('expected NIP-17');
+
+    const first = await deliverMissing(fake.relays, newDelivery(prepared, POLICY));
+    expect(first.recipient).toEqual({ status: 'delivered', via: 'inbox' });
+    expect(first.senderCopy).toMatchObject({ status: 'failed', reason: 'no-inbox' });
+    expect(fake.published).toEqual([{ event: prepared.recipientWrap, relays: [INBOX] }]);
+
+    inboxes[sender] = [SENDER_INBOX];
+    const retried = await deliverMissing(fake.relays, first);
+    expect(retried.senderCopy).toEqual({ status: 'delivered', via: 'inbox' });
+    expect(fake.published.map(p => p.event.id)).toEqual([prepared.recipientWrap.id, prepared.senderWrap.id]);
+
+    // What the two copies hold: readable by its reader, the same message, and by no one else.
+    const theirs = await unwrapDirectMessage(new NSecSigner(recipientKey), prepared.recipientWrap);
+    const mine = await unwrapDirectMessage(signer, prepared.senderWrap);
+    expect(theirs).toMatchObject({ kind: 14, pubkey: sender, content: 'allergic to nuts' });
+    expect(mine?.id).toBe(theirs?.id);
+    expect(await unwrapDirectMessage(new NSecSigner(generateSecretKey()), prepared.recipientWrap).catch(() => null)).toBeNull();
+  });
+
+  it('reports a failed lookup as a failed lookup, and sends nothing', async () => {
+    const recipient = person();
+    let down = true;
+    const fake = fakeRelays({ inboxes: { [recipient]: [INBOX], [sender]: [SENDER_INBOX] }, lookupFails: () => down });
+    const failed = await deliverMissing(fake.relays, newDelivery(await prepareDirectMessage(signer, sender, recipient, 'hi', POLICY), POLICY));
+    expect(failed.recipient).toMatchObject({ status: 'failed', reason: 'lookup-failed' });
+    expect(fake.published).toEqual([]);
+    down = false;
+    expect((await deliverMissing(fake.relays, failed)).recipient).toEqual({ status: 'delivered', via: 'inbox' });
+  });
+
+  it('prepares nothing for a signer without NIP-44, and does not send a NIP-04 message under the policy', async () => {
+    const nip04Only: NostrSigner = {
+      getPublicKey: () => signer.getPublicKey(), signEvent: (event) => signer.signEvent(event), nip04: signer.nip04,
+    };
+    const recipient = person();
+    await expect(prepareDirectMessage(nip04Only, sender, recipient, 'hi', POLICY)).rejects.toBeInstanceOf(PrivateDeliveryUnavailableError);
+    // Without the policy the same signer falls back, as it always did.
+    const legacy = await prepareDirectMessage(nip04Only, sender, recipient, 'hi');
+    expect(legacy.protocol).toBe('nip04');
+
+    const fake = fakeRelays({ inboxes: { [recipient]: [INBOX] } });
+    const refused = await deliverMissing(fake.relays, newDelivery(legacy, POLICY));
+    expect(refused.recipient.status).toBe('failed');
+    expect(fake.published).toEqual([]);
+  });
+
+  it('forgets a remembered inbox on request, so ordinary messages see a new list at once', async () => {
+    const recipient = person();
+    const inboxes: Record<string, string[]> = {};
+    const fake = fakeRelays({ inboxes });
+    expect((await lookupInboxesCached(fake.relays, [recipient])).get(recipient)).toEqual({ status: 'none' });
+    inboxes[recipient] = [INBOX];
+    // Remembered for a while by default…
+    expect((await lookupInboxesCached(fake.relays, [recipient])).get(recipient)).toEqual({ status: 'none' });
+    // …unless the caller will not act on "none", or the list is known to have changed.
+    expect((await lookupInboxesCached(fake.relays, [recipient], { recheckNone: true })).get(recipient)).toEqual({ status: 'found', relays: [INBOX] });
+    inboxes[recipient] = [SENDER_INBOX];
+    forgetInboxLookup(fake.relays, recipient);
+    expect((await lookupInboxesCached(fake.relays, [recipient])).get(recipient)).toEqual({ status: 'found', relays: [SENDER_INBOX] });
   });
 });
 

@@ -3,7 +3,7 @@ import { useNostr } from '@nostrify/react';
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useCurrentUser } from './useCurrentUser';
 import {
-  deliverMissing, messageIdOf, newDelivery, prepareDirectMessage, type MessageDelivery,
+  deliverMissing, messageIdOf, newDelivery, prepareDirectMessage, type DeliveryPolicy, type MessageDelivery,
 } from '@/lib/dmDelivery';
 
 /**
@@ -56,6 +56,10 @@ export function useDmOutbox(partner?: string) {
  *   recipient has the message. Null for NIP-04, where one event serves both sides.
  * Signers without NIP-44 fall back to NIP-04. It rejects only if the message couldn't be
  * encrypted or signed.
+ *
+ * `policy: 'nip17-inbox'` opts one message out of both fallbacks (see `DeliveryPolicy`): it
+ * is refused for a signer without NIP-44, and each copy goes only to advertised inbox relays.
+ * The policy stays with the delivery, so a retry from anywhere follows it too.
  */
 export function useSendDirectMessage() {
   const { nostr } = useNostr();
@@ -63,10 +67,17 @@ export function useSendDirectMessage() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async ({ recipient, message }: { recipient: string; message: string }): Promise<MessageDelivery> => {
+    mutationFn: async ({ recipient, message, policy, sender }: {
+      recipient: string;
+      message: string;
+      policy?: DeliveryPolicy;
+      /** The account the message was written as: if another is active by now, nothing is sent. */
+      sender?: string;
+    }): Promise<MessageDelivery> => {
       if (!user) throw new Error('You must be logged in to send messages.');
-      const prepared = await prepareDirectMessage(user.signer, user.pubkey, recipient, message);
-      const delivery = await deliverMissing(nostr, newDelivery(prepared));
+      if (sender && sender !== user.pubkey) throw new Error('The account changed, so nothing was sent.');
+      const prepared = await prepareDirectMessage(user.signer, user.pubkey, recipient, message, policy);
+      const delivery = await deliverMissing(nostr, newDelivery(prepared, policy));
       recordDelivery(queryClient, user.pubkey, delivery);
       return delivery;
     },
@@ -83,6 +94,10 @@ export function useRetryDirectMessage() {
   return useMutation({
     mutationFn: async (delivery: MessageDelivery): Promise<MessageDelivery> => {
       if (!user) throw new Error('You must be logged in to send messages.');
+      // The signed events are their sender's: another account does not send them on.
+      if (delivery.prepared.sender !== user.pubkey) {
+        throw new Error('This message was written with another account. Switch back to it to retry.');
+      }
       const next = await deliverMissing(nostr, delivery);
       recordDelivery(queryClient, user.pubkey, next);
       return next;

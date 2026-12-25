@@ -27,7 +27,12 @@ export class FakeRelay {
   /** Runs before each read: throw to fail it, return a promise to delay it. */
   beforeQuery?: (filters: NostrFilter[]) => void | Promise<void>;
   /** Runs before each write: throw to refuse it, return a promise to delay it. */
-  beforeEvent?: (event: NostrEvent) => void | Promise<void>;
+  beforeEvent?: (event: NostrEvent, relays?: string[]) => void | Promise<void>;
+  /**
+   * The relays each acknowledged write was addressed to, by event id. Undefined means it was
+   * left to the pool, which sends to the app's own relays.
+   */
+  readonly addressedTo = new Map<string, string[] | undefined>();
 
   /**
    * While true the relay acknowledges writes but its reads do not show them yet, like a
@@ -67,12 +72,13 @@ export class FakeRelay {
     return [...found.values()];
   }
 
-  async event(event: NostrEvent): Promise<void> {
-    await this.beforeEvent?.(event);
+  async event(event: NostrEvent, opts: { relays?: string[] } = {}): Promise<void> {
+    await this.beforeEvent?.(event, opts.relays);
     if (!verifyEvent(event)) throw new Error('invalid: signature does not verify');
     if (this.lagging) this.notYetVisible.push(event);
     else this.store(event);
     this.accepted.push(event);
+    this.addressedTo.set(event.id, opts.relays);
   }
 
   /** Make the writes acknowledged while `lagging` visible to reads, and stop lagging. */

@@ -221,7 +221,7 @@ describe('answering and changing the answer', () => {
     mount();
     const rsvp = await card();
     await waitFor(() => expect(choices()).toHaveLength(3));
-    await user.type(within(rsvp).getByLabelText(/add a note/i), '  Bringing salad  ');
+    await user.type(within(rsvp).getByLabelText(/public note/i), '  Bringing salad  ');
 
     const going = within(rsvp).getByRole('button', { name: 'Going' });
     fireEvent.click(going);
@@ -250,7 +250,7 @@ describe('answering and changing the answer', () => {
     const rsvp = await card();
 
     await user.click(await within(rsvp).findByRole('button', { name: 'Change RSVP' }));
-    const note = within(rsvp).getByLabelText(/add a note/i);
+    const note = within(rsvp).getByLabelText(/public note/i);
     expect(note).toHaveValue('Bringing salad');
     expect(within(rsvp).getByRole('button', { name: 'Going' })).toHaveAttribute('aria-pressed', 'true');
 
@@ -261,7 +261,7 @@ describe('answering and changing the answer', () => {
 
     // The abandoned draft is gone; the saved note is offered again.
     await user.click(within(rsvp).getByRole('button', { name: 'Change RSVP' }));
-    expect(within(rsvp).getByLabelText(/add a note/i)).toHaveValue('Bringing salad');
+    expect(within(rsvp).getByLabelText(/public note/i)).toHaveValue('Bringing salad');
     await user.click(within(rsvp).getByRole('button', { name: 'Going' }));
     await screen.findByText('RSVP unchanged');
     expect(within(rsvp).getByRole('button', { name: 'Change RSVP' })).toBeInTheDocument();
@@ -306,7 +306,7 @@ describe('answering and changing the answer', () => {
     const rsvp = await card();
 
     await user.click(await within(rsvp).findByRole('button', { name: 'Change RSVP' }));
-    const note = within(rsvp).getByLabelText(/add a note/i);
+    const note = within(rsvp).getByLabelText(/public note/i);
     await user.clear(note);
     await user.type(note, 'Running late');
     await user.click(within(rsvp).getByRole('button', { name: "Can't Go" }));
@@ -316,7 +316,7 @@ describe('answering and changing the answer', () => {
     expect(screen.queryByText(/rsvp updated/i)).not.toBeInTheDocument();
     // Still the old answer everywhere, and the edit is still on screen.
     expect(within(rsvp).getByText(/your saved answer is/i)).toHaveTextContent('✅ Going');
-    expect(within(rsvp).getByLabelText(/add a note/i)).toHaveValue('Running late');
+    expect(within(rsvp).getByLabelText(/public note/i)).toHaveValue('Running late');
     await waitFor(() => expect(within(rsvp).getByRole('button', { name: "Can't Go" })).toBeEnabled());
 
     relay.beforeEvent = undefined;
@@ -388,7 +388,7 @@ describe('two accounts with the same name', () => {
 
     expect(await within(rsvp).findByText('✅ Going')).toBeInTheDocument();
     await user.click(within(rsvp).getByRole('button', { name: 'Change RSVP' }));
-    await user.type(within(rsvp).getByLabelText(/add a note/i), ' until nine');
+    await user.type(within(rsvp).getByLabelText(/public note/i), ' until nine');
 
     // Switch to B, picked by key: both are called Sam.
     const trigger = screen.getAllByRole('button').find(element => element.getAttribute('aria-haspopup') === 'menu')!;
@@ -397,7 +397,7 @@ describe('two accounts with the same name', () => {
 
     // B has not answered: the choices, an empty note, and none of A's words.
     await waitFor(() => expect(choices()).toHaveLength(3));
-    expect(within(rsvp).getByLabelText(/add a note/i)).toHaveValue('');
+    expect(within(rsvp).getByLabelText(/public note/i)).toHaveValue('');
     expect(within(rsvp).queryByText(/your saved answer/i)).not.toBeInTheDocument();
     expect(within(rsvp).queryByText(/hosting/i)).not.toBeInTheDocument();
     // A is still the one attendee.

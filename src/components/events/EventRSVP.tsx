@@ -1,10 +1,20 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type MutableRefObject } from "react";
 import type { NostrEvent } from "@nostrify/nostrify";
+import { useAuthor } from "@/hooks/useAuthor";
 import { useCurrentUser } from "@/hooks/useCurrentUser";
 import { useNostrPublish } from "@/hooks/useNostrPublish";
 import { useUserRSVP } from "@/hooks/useEvents";
+import { useInboxRelays } from "@/hooks/useInboxRelays";
+import { useDmOutbox, useRetryDirectMessage, useSendDirectMessage } from "@/hooks/useSendDirectMessage";
+import { messageIdOf } from "@/lib/dmDelivery";
+import { genUserName } from "@/lib/genUserName";
+import { supportsNip17 } from "@/lib/nip17";
+import { buildPrivateRsvpMessage, hasPrivateContent } from "@/lib/privateRsvp";
 import { isNewerRSVP, nextRSVPTimestamp, rsvpStatusOf, type RSVPStatus } from "@/lib/rsvp";
 import { isEventCanceled } from "@/lib/eventSeries";
+import {
+  HostPrivateReplies, PrivateMessageStatus, PrivateNoteSection, privateChannelOf, type PrivateAttempt,
+} from "@/components/events/RSVPPrivateFields";
 import { LoginArea } from "@/components/auth/LoginArea";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -49,6 +59,13 @@ export function EventRSVP({ event, eventId }: EventRSVPProps) {
   const isPast = Date.now() > eventEndWithGrace;
 
   const savedStatus = rsvpStatusOf(saved);
+  const canceled = isEventCanceled(event);
+
+  // The account that is active now. A submit that is still under way reads it before it
+  // sends the private part, so nothing is sent once the person has switched accounts.
+  const activeAccount = useRef(user?.pubkey);
+  activeAccount.current = user?.pubkey;
+  const [hostRepliesOpen, setHostRepliesOpen] = useState(false);
 
   return (
     <section aria-labelledby="event-rsvp-title">
@@ -66,7 +83,7 @@ export function EventRSVP({ event, eventId }: EventRSVPProps) {
               </p>
               <LoginArea className="max-w-60 mx-auto" />
             </div>
-          ) : isEventCanceled(event) ? (
+          ) : canceled ? (
             <div className="space-y-2 text-center">
               <p className="text-muted-foreground">
                 This event was canceled. RSVPs are closed.
@@ -90,7 +107,7 @@ export function EventRSVP({ event, eventId }: EventRSVPProps) {
             </div>
           ) : saved !== undefined ? (
             // Keyed by account and event, so a draft never carries over to another of either.
-            <RSVPAnswer key={`${eventId}:${user.pubkey}`} event={event} eventId={eventId} saved={saved} />
+            <RSVPAnswer key={`${eventId}:${user.pubkey}`} event={event} eventId={eventId} saved={saved} activeAccount={activeAccount} />
           ) : isError ? (
             <div className="space-y-3 text-center" role="alert">
               <p className="text-muted-foreground">
@@ -107,6 +124,9 @@ export function EventRSVP({ event, eventId }: EventRSVPProps) {
               Checking your RSVP…
             </p>
           )}
+          {user?.pubkey === event.pubkey && !canceled && !isPast && (
+            <HostPrivateReplies open={hostRepliesOpen} onOpenChange={setHostRepliesOpen} />
+          )}
         </CardContent>
       </Card>
     </section>
@@ -118,11 +138,15 @@ interface RSVPAnswerProps {
   eventId: string;
   /** The viewer's latest RSVP as the relays have it, or null when they have none. */
   saved: NostrEvent | null;
+  /** The account active right now (see EventRSVP). */
+  activeAccount: MutableRefObject<string | undefined>;
 }
 
-function RSVPAnswer({ event, eventId, saved }: RSVPAnswerProps) {
+function RSVPAnswer({ event, eventId, saved, activeAccount }: RSVPAnswerProps) {
   const { user } = useCurrentUser();
   const { mutateAsync: createEvent } = useNostrPublish();
+  const { mutateAsync: sendMessage } = useSendDirectMessage();
+  const { mutateAsync: retryDelivery } = useRetryDirectMessage();
   const { toast } = useToast();
 
   const [editing, setEditing] = useState(false);
@@ -133,10 +157,32 @@ function RSVPAnswer({ event, eventId, saved }: RSVPAnswerProps) {
   // Set at once on a tap, so a second tap cannot sign and send a second RSVP.
   const inFlight = useRef(false);
 
+  // What goes to the organizer alone. All of it lives in this component, which is keyed by
+  // account and event: it is gone when either changes, and it is never stored.
+  const [privateOpen, setPrivateOpen] = useState(false);
+  const [privateNote, setPrivateNote] = useState('');
+  const [attempt, setAttempt] = useState<PrivateAttempt | null>(null);
+  const [retrying, setRetrying] = useState(false);
+
   const current = acknowledged && isNewerRSVP(acknowledged, saved) ? acknowledged : saved;
   const currentStatus = rsvpStatusOf(current);
   const currentNote = current?.content.trim() ?? '';
   const choosing = !currentStatus || editing;
+
+  const isHost = user?.pubkey === event.pubkey;
+  const host = useAuthor(isHost ? undefined : event.pubkey);
+  const hostName = host.data?.metadata?.name || host.data?.metadata?.display_name || genUserName(event.pubkey);
+  // The organizer's inbox is looked up only once the private part is opened.
+  const hostInbox = useInboxRelays(event.pubkey, !isHost && choosing && privateOpen);
+  const channel = privateChannelOf(supportsNip17(user?.signer), hostInbox);
+
+  // A retry from Messages updates the same delivery: show what is true now, not what was returned.
+  const outbox = useDmOutbox(event.pubkey);
+  const sentId = attempt?.delivery && messageIdOf(attempt.delivery.prepared);
+  const shownAttempt: PrivateAttempt | null = attempt && {
+    ...attempt,
+    delivery: outbox.find(entry => messageIdOf(entry.prepared) === sentId) ?? attempt.delivery,
+  };
 
   const startEditing = () => {
     setNote(currentNote);
@@ -146,13 +192,54 @@ function RSVPAnswer({ event, eventId, saved }: RSVPAnswerProps) {
   const cancelEditing = () => {
     setEditing(false);
     setNote('');
+    setPrivateNote('');
+    setPrivateOpen(false);
+  };
+
+  /** Send (or send again) the private message. Never writes anything public. */
+  const sendPrivately = async (text: string, withRsvp: boolean, sender: string): Promise<boolean> => {
+    try {
+      const delivery = await sendMessage({ recipient: event.pubkey, message: text, policy: 'nip17-inbox', sender });
+      setAttempt({ text, withRsvp, delivery });
+      return delivery.recipient.status === 'delivered';
+    } catch (error) {
+      setAttempt({ text, withRsvp, error: error instanceof Error ? error.message : String(error) });
+      return false;
+    }
+  };
+
+  const retryPrivate = async () => {
+    if (!user || !shownAttempt || inFlight.current) return;
+    inFlight.current = true;
+    setRetrying(true);
+    try {
+      const { delivery } = shownAttempt;
+      if (!delivery) {
+        // Nothing was signed the first time, so there is nothing that could arrive twice.
+        await sendPrivately(shownAttempt.text, shownAttempt.withRsvp, user.pubkey);
+      } else if (delivery.prepared.sender === user.pubkey) {
+        // The same signed message: only the copies that are missing are sent.
+        setAttempt({ ...shownAttempt, delivery: await retryDelivery(delivery), error: undefined });
+      }
+    } catch (error) {
+      toast({ title: 'Private message not sent', description: error instanceof Error ? error.message : String(error), variant: 'destructive' });
+    } finally {
+      inFlight.current = false;
+      setRetrying(false);
+    }
   };
 
   const handleRSVP = async (status: RSVPStatus) => {
     if (!user || inFlight.current) return;
 
+    const sender = user.pubkey;
     const content = note.trim();
-    if (currentStatus === status && currentNote === content) {
+    const publicChanged = !(currentStatus === status && currentNote === content);
+    const privateText = !isHost && hasPrivateContent(privateNote, [])
+      ? buildPrivateRsvpMessage({ event, status, note: privateNote })
+      : null;
+
+    if (!publicChanged && !privateText) {
       // The same answer and note as the saved ones: nothing to sign or send.
       setEditing(false);
       setNote('');
@@ -164,68 +251,109 @@ function RSVPAnswer({ event, eventId, saved }: RSVPAnswerProps) {
     setSubmitting(status);
 
     try {
-      // Generate unique identifier for RSVP
-      const dTag = `rsvp-${eventId}-${user.pubkey}`;
+      if (publicChanged) {
+        try {
+          // Generate unique identifier for RSVP
+          const dTag = `rsvp-${eventId}-${user.pubkey}`;
 
-      const tags = [
-        ['d', dTag],
-        ['a', `${event.kind}:${eventId}`], // Reference to event using its actual kind
-        ['e', event.id], // Reference to specific event revision
-        ['p', event.pubkey], // Event author
-        ['status', status],
-      ];
+          const tags = [
+            ['d', dTag],
+            ['a', `${event.kind}:${eventId}`], // Reference to event using its actual kind
+            ['e', event.id], // Reference to specific event revision
+            ['p', event.pubkey], // Event author
+            ['status', status],
+          ];
 
-      // Add free/busy status (only for accepted/tentative)
-      if (status !== 'declined') {
-        tags.push(['fb', 'busy']);
+          // Add free/busy status (only for accepted/tentative)
+          if (status !== 'declined') {
+            tags.push(['fb', 'busy']);
+          }
+
+          const signed = await createEvent({
+            kind: 31925, // Calendar Event RSVP (NIP-52)
+            content,
+            tags,
+            // An edit must be newer than the answer it replaces, even within the same second.
+            created_at: nextRSVPTimestamp(current),
+          });
+
+          // Only now, with the relay's acknowledgment, is it shown as the answer.
+          setAcknowledged(signed);
+        } catch (error) {
+          // The choice and both notes stay as they are, ready to be sent again. The private
+          // message is not sent on its own: the RSVP it belongs to did not go through.
+          console.error('Error submitting RSVP:', error);
+          toast({
+            title: "Error",
+            description: privateText
+              ? "Failed to submit RSVP, so your private message was not sent either. Please try again."
+              : "Failed to submit RSVP. Please try again.",
+            variant: "destructive",
+          });
+          return;
+        }
       }
 
-      const signed = await createEvent({
-        kind: 31925, // Calendar Event RSVP (NIP-52)
-        content,
-        tags,
-        // An edit must be newer than the answer it replaces, even within the same second.
-        created_at: nextRSVPTimestamp(current),
-      });
+      // The public part is settled. The private part goes last, and only as the account that tapped.
+      let privateSent = true;
+      if (privateText) {
+        if (activeAccount.current !== sender) return;
+        privateSent = await sendPrivately(privateText, publicChanged, sender);
+      }
 
-      // Only now, with the relay's acknowledgment, is it shown as the answer.
-      setAcknowledged(signed);
       setEditing(false);
       setNote('');
+      setPrivateNote('');
+      setPrivateOpen(false);
 
-      toast({
-        title: `${STATUS_LABEL[status].split(' ')[0]} RSVP Updated!`,
-        description: `You're ${status === 'accepted' ? 'going' : status === 'tentative' ? 'maybe going' : 'not going'} to this event`,
-      });
-    } catch (error) {
-      // The choice and note stay as they are, ready to be sent again.
-      console.error('Error submitting RSVP:', error);
-      toast({
-        title: "Error",
-        description: "Failed to submit RSVP. Please try again.",
-        variant: "destructive",
-      });
+      if (!privateSent) {
+        toast({
+          title: `${publicChanged ? 'RSVP saved. ' : ''}Private message not sent.`,
+          description: 'See the RSVP card for what happened and to retry.',
+          variant: 'destructive',
+        });
+      } else if (publicChanged) {
+        toast({
+          title: `${STATUS_LABEL[status].split(' ')[0]} RSVP Updated!`,
+          description: `You're ${status === 'accepted' ? 'going' : status === 'tentative' ? 'maybe going' : 'not going'} to this event`,
+        });
+      } else {
+        toast({ title: 'Private message sent', description: 'Your RSVP itself was not changed.' });
+      }
     } finally {
       inFlight.current = false;
       setSubmitting(null);
     }
   };
 
+  const privateStatus = shownAttempt && (
+    <PrivateMessageStatus
+      attempt={shownAttempt}
+      hostPubkey={event.pubkey}
+      hostName={hostName}
+      onRetry={retryPrivate}
+      retrying={retrying}
+    />
+  );
+
   if (!choosing && currentStatus) {
     return (
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0 rounded-lg bg-muted p-3 flex-1">
-          <div className="text-sm font-medium">Your RSVP</div>
-          <div className="text-lg">{STATUS_LABEL[currentStatus]}</div>
-          {currentNote && (
-            <p className="mt-1 text-sm text-muted-foreground whitespace-pre-wrap break-words">
-              “{currentNote}”
-            </p>
-          )}
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 rounded-lg bg-muted p-3 flex-1">
+            <div className="text-sm font-medium">Your RSVP</div>
+            <div className="text-lg">{STATUS_LABEL[currentStatus]}</div>
+            {currentNote && (
+              <p className="mt-1 text-sm text-muted-foreground whitespace-pre-wrap break-words">
+                “{currentNote}”
+              </p>
+            )}
+          </div>
+          <Button variant="outline" onClick={startEditing}>
+            Change RSVP
+          </Button>
         </div>
-        <Button variant="outline" onClick={startEditing}>
-          Change RSVP
-        </Button>
+        {privateStatus}
       </div>
     );
   }
@@ -234,12 +362,12 @@ function RSVPAnswer({ event, eventId, saved }: RSVPAnswerProps) {
     <div className="space-y-4">
       {currentStatus && (
         <p className="text-sm text-muted-foreground">
-          Your saved answer is <strong className="text-foreground">{STATUS_LABEL[currentStatus]}</strong>. Pick a new one, or change the note and pick the same one.
+          Your saved answer is <strong className="text-foreground">{STATUS_LABEL[currentStatus]}</strong>. Pick a new one, or change a note and pick the same one.
         </p>
       )}
 
       <div className="space-y-2">
-        <Label htmlFor="rsvp-note">Add a note (optional)</Label>
+        <Label htmlFor="rsvp-note">Public note (optional)</Label>
         <Textarea
           id="rsvp-note"
           value={note}
@@ -247,8 +375,27 @@ function RSVPAnswer({ event, eventId, saved }: RSVPAnswerProps) {
           placeholder="Let others know why you're excited to attend!"
           rows={2}
           disabled={!!submitting}
+          aria-describedby="rsvp-note-help"
         />
+        <p id="rsvp-note-help" className="text-xs text-muted-foreground">
+          Shown with your name in the attendee list, and readable by anyone on the relays.
+        </p>
       </div>
+
+      {!isHost && (
+        <PrivateNoteSection
+          hostPubkey={event.pubkey}
+          hostName={hostName}
+          channel={channel}
+          onCheckAgain={() => hostInbox.refetch()}
+          checking={hostInbox.isFetching}
+          open={privateOpen}
+          onOpenChange={setPrivateOpen}
+          note={privateNote}
+          onNoteChange={setPrivateNote}
+          disabled={!!submitting}
+        />
+      )}
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         {CHOICES.map(({ status, emoji, label }) => (
@@ -275,6 +422,8 @@ function RSVPAnswer({ event, eventId, saved }: RSVPAnswerProps) {
           Cancel
         </Button>
       )}
+
+      {privateStatus}
     </div>
   );
 }

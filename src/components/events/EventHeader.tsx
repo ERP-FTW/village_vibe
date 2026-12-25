@@ -10,9 +10,11 @@ import { EventAudienceBadge } from "./EventAudienceBadge";
 interface EventHeaderProps {
   event: NostrEvent;
   userRSVP?: NostrEvent | null;
+  /** Shown beside Share: what the organizer can do with the event. */
+  actions?: React.ReactNode;
 }
 
-export function EventHeader({ event, userRSVP }: EventHeaderProps) {
+export function EventHeader({ event, userRSVP, actions }: EventHeaderProps) {
   const dTag = event.tags.find(([name]) => name === 'd')?.[1] || '';
   const titleTag = event.tags.find(([name]) => name === 'title')?.[1];
   const summaryTag = event.tags.find(([name]) => name === 'summary')?.[1];
@@ -132,7 +134,8 @@ export function EventHeader({ event, userRSVP }: EventHeaderProps) {
                 )}
               </div>
 
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
+                {actions}
                 <ShareButton
                   links={shareLinks}
                   title={eventTitle}

@@ -5,9 +5,11 @@ import { PublicFieldsNotice } from "@/components/privacy/PublicFieldsNotice";
 import { EVENT_PUBLIC_FIELDS } from "@/lib/publicFields";
 import { InvitationRecovery } from "./InvitationRecovery";
 import { EventAudienceFields } from "./EventAudienceFields";
-import { useCreateEnhancedEvent, useSendPrivateEventDetails, useRetryInvitations, buildPrivateDetailsMessage, invitationsComplete, type InvitationOutcome, type EventType, type EventVisibility, getEventTypeInfo, EVENT_TYPES } from "@/hooks/useEvents";
+import { useCreateEnhancedEvent, useSendPrivateEventDetails, useRetryInvitations, buildPrivateDetailsMessage, invitationsComplete, type InvitationOutcome, getEventTypeInfo, EVENT_TYPES } from "@/hooks/useEvents";
 import { mergeInvitees, parseInvitees } from "@/lib/invitees";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { EMPTY_EVENT_FORM, eventInputOf, eventToForm, type EventFormData } from "@/lib/eventForm";
+import type { NostrEvent } from "@nostrify/nostrify";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -20,40 +22,19 @@ import { useToast } from "@/hooks/useToast";
 import { Upload, Loader2, Calendar, Clock, Plus, X } from "lucide-react";
 
 interface CreateEventDialogProps {
-  children: React.ReactNode;
+  /** The element that opens the form. Leave it out to open the form with `open`. */
+  children?: React.ReactNode;
   tribeId: string;
+  /**
+   * An event to copy into the draft each time the form opens (see `eventToForm`). The result
+   * is a new event: the source is never changed, and nothing is written until Create Event.
+   */
+  source?: NostrEvent;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }
 
 
-
-// Define the form data type
-interface EventFormData {
-  title: string;
-  summary: string;
-  description: string;
-  place: string;
-  image: string;
-  date: string;
-  time: string;
-  duration: string;
-  etypes: EventType[];
-  visibility: EventVisibility;
-  villages: string[];
-  invitees: string[];
-  privateDetails: string;
-  exactLocation: string;
-  sendDMs: boolean;
-  // Type-specific data
-  foodSlots: string[];
-  dietNotes: string;
-  tasks: string[];
-  toolsNeeded: string;
-  instructors: string[];
-  materials: string;
-  gameKind: string;
-  teamsMode: 'auto' | 'custom';
-  occasion: string;
-}
 
 // Type-specific fields. Defined at module scope: a component declared inside another
 // component is a new type on every render, so React remounts it and inputs lose focus.
@@ -374,44 +355,32 @@ function FocusOnMount({ children }: { children: React.ReactNode }) {
   return <div ref={ref} tabIndex={-1} className="outline-none">{children}</div>;
 }
 
-const EMPTY_EVENT_FORM: EventFormData = {
-  title: '',
-  summary: '',
-  description: '',
-  place: '',
-  image: '',
-  date: '',
-  time: '',
-  duration: '60', // minutes
-  etypes: [] as EventType[], // Start with no types selected
-  visibility: 'public' as EventVisibility,
-  villages: [] as string[],
-  invitees: [] as string[],
-  privateDetails: '',
-  exactLocation: '',
-  sendDMs: true,
-  // Type-specific data
-  foodSlots: [] as string[],
-  dietNotes: '',
-  tasks: [] as string[],
-  toolsNeeded: '',
-  instructors: [] as string[],
-  materials: '',
-  gameKind: '',
-  teamsMode: 'auto' as 'auto' | 'custom',
-  occasion: '',
-};
-
-export function CreateEventDialog({ children, tribeId }: CreateEventDialogProps) {
+export function CreateEventDialog({ children, tribeId, source, open: controlledOpen, onOpenChange }: CreateEventDialogProps) {
   const { user } = useCurrentUser();
   const { mutateAsync: createEnhancedEvent, isPending: isCreating } = useCreateEnhancedEvent();
   const { mutateAsync: sendPrivateDetails, isPending: isSendingInvites } = useSendPrivateEventDetails();
   const { mutateAsync: uploadFile, isPending: isUploading } = useUploadFile();
   const { toast } = useToast();
 
-  const [open, setOpen] = useState(false);
+  const [ownOpen, setOwnOpen] = useState(false);
+  const open = controlledOpen ?? ownOpen;
+  const setOpen = (next: boolean) => {
+    setOwnOpen(next);
+    onOpenChange?.(next);
+  };
 
   const [formData, setFormData] = useState<EventFormData>(EMPTY_EVENT_FORM);
+  // A copy starts from its source every time the form opens, never from an earlier draft.
+  // Only on opening: the source being read again must not replace what is being typed.
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    if (open && !wasOpen.current && source) {
+      setFormData(eventToForm(source));
+      setInviteeEntry('');
+      setInviteeProblems([]);
+    }
+    wasOpen.current = open;
+  }, [open, source]);
   // Set when the event was published but some invitations didn't go through
   const [invitationRecovery, setInvitationRecovery] = useState<InvitationOutcome | null>(null);
   const { mutateAsync: retryInvitations, isPending: isRetryingInvites } = useRetryInvitations();
@@ -510,98 +479,9 @@ export function CreateEventDialog({ children, tribeId }: CreateEventDialogProps)
 
     submitting.current = true;
     try {
-      // Parse date and time
-      const eventDateTime = new Date(`${formData.date}T${formData.time}`);
-      const startTimestamp = Math.floor(eventDateTime.getTime() / 1000);
-
-      // Calculate end time if duration is provided
-      const durationMinutes = parseInt(formData.duration) || 60;
-      const endTimestamp = startTimestamp + (durationMinutes * 60);
-
-      // Use full tribeId for tribe tag (format: pubkey:dTag)
-      const tribeSlug = tribeId; // Use full tribeId instead of just dTag
-
-      // Build type-specific data
-      const typeSpecificData: Record<string, string | string[]> = {};
-
-      // Potluck data
-      if (formData.etypes.includes('potluck')) {
-        if (formData.foodSlots.length > 0) {
-          formData.foodSlots.forEach(slot => {
-            if (!typeSpecificData.food) typeSpecificData.food = [];
-            (typeSpecificData.food as string[]).push(slot);
-          });
-        }
-        if (formData.dietNotes.trim()) {
-          typeSpecificData.diet_notes = formData.dietNotes.trim();
-        }
-      }
-
-      // Service/cleanup data
-      if (formData.etypes.some(type => ['service-day', 'cleanup'].includes(type))) {
-        if (formData.tasks.length > 0) {
-          formData.tasks.forEach(task => {
-            if (!typeSpecificData.task) typeSpecificData.task = [];
-            (typeSpecificData.task as string[]).push(task);
-          });
-        }
-        if (formData.toolsNeeded.trim()) {
-          typeSpecificData.tools_needed = formData.toolsNeeded.trim();
-        }
-      }
-
-      // Workshop/skill-swap data
-      if (formData.etypes.some(type => ['workshop', 'skill-swap'].includes(type))) {
-        if (formData.instructors.length > 0) {
-          formData.instructors.forEach(instructor => {
-            if (!typeSpecificData.instructors) typeSpecificData.instructors = [];
-            (typeSpecificData.instructors as string[]).push(instructor);
-          });
-        }
-        if (formData.materials.trim()) {
-          typeSpecificData.materials = formData.materials.trim();
-        }
-      }
-
-      // Game/trivia data
-      if (formData.etypes.some(type => ['trivia', 'game'].includes(type))) {
-        if (formData.gameKind.trim()) {
-          typeSpecificData.game_kind = formData.gameKind.trim();
-        }
-        typeSpecificData.teams_mode = formData.teamsMode;
-      }
-
-      // Celebration/ritual data
-      if (formData.etypes.some(type => ['celebration', 'ritual'].includes(type))) {
-        if (formData.occasion.trim()) {
-          typeSpecificData.occasion = formData.occasion.trim();
-        }
-      }
-
-      if (formData.etypes.includes('celebration') && formData.occasion.trim()) {
-        typeSpecificData.occasion = formData.occasion.trim();
-      }
-
-
-
-      // Log the event creation attempt
-
-      // Create the enhanced event
-      const result = await createEnhancedEvent({
-        tribe: tribeSlug,
-        title: formData.title.trim(),
-        summary: formData.summary.trim() || undefined,
-        content: formData.description.trim(),
-        start: startTimestamp,
-        end: endTimestamp,
-        place: formData.place.trim(),
-        image: formData.image || undefined, // Include uploaded image
-        etypes: formData.etypes,
-        visibility: formData.visibility,
-        villages: formData.villages,
-        invitees,
-        typeSpecificData,
-      });
+      const start = Math.floor(new Date(`${formData.date}T${formData.time}`).getTime() / 1000);
+      // Use full tribeId for the tribe link (format: pubkey:dTag)
+      const result = await createEnhancedEvent(eventInputOf(formData, tribeId, invitees, start));
       if (formData.visibility === 'private' && formData.sendDMs && invitees.length) {
         const invitation = {
           eventId: result.eventId, eventTitle: formData.title.trim(), invitees,
@@ -672,12 +552,21 @@ export function CreateEventDialog({ children, tribeId }: CreateEventDialogProps)
 
   return (
     <Dialog open={open} onOpenChange={(next) => next ? setOpen(true) : (invitationRecovery ? finish() : dismiss())}>
-      <DialogTrigger asChild>
-        {children}
-      </DialogTrigger>
+      {children && (
+        <DialogTrigger asChild>
+          {children}
+        </DialogTrigger>
+      )}
       <DialogContent className="sm:max-w-lg max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Create New Event 📅</DialogTitle>
+          <DialogTitle>{source ? 'Duplicate Event' : 'Create New Event 📅'}</DialogTitle>
+          {source && (
+            <DialogDescription>
+              A new event copied from “{source.tags.find(([name]) => name === 'title')?.[1] ?? 'this event'}”. Choose its
+              date. Invitees, private details, RSVPs and sign-ups are not copied, and nothing is published until you
+              press Create Event.
+            </DialogDescription>
+          )}
         </DialogHeader>
 
         {invitationRecovery ? (
@@ -702,9 +591,9 @@ export function CreateEventDialog({ children, tribeId }: CreateEventDialogProps)
           {/* Basic Info */}
           <div className="space-y-4">
             <div className="space-y-2">
-              <Label htmlFor="title">Event Title *</Label>
+              <Label htmlFor="event-title">Event Title *</Label>
               <Input
-                id="title"
+                id="event-title"
                 value={formData.title}
                 onChange={(e) => setFormData(prev => ({ ...prev, title: e.target.value }))}
                 placeholder="e.g., Vibe Coders Meetup #3"
@@ -713,9 +602,9 @@ export function CreateEventDialog({ children, tribeId }: CreateEventDialogProps)
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="summary">Short Summary</Label>
+              <Label htmlFor="event-summary">Short Summary</Label>
               <Input
-                id="summary"
+                id="event-summary"
                 value={formData.summary}
                 onChange={(e) => setFormData(prev => ({ ...prev, summary: e.target.value }))}
                 placeholder="One-line description of your event"
@@ -723,14 +612,14 @@ export function CreateEventDialog({ children, tribeId }: CreateEventDialogProps)
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="description" className="flex items-center justify-between">
+              <Label htmlFor="event-description" className="flex items-center justify-between">
                 <span>Description</span>
                 <span className={`text-xs ${formData.description.length > 2000 ? 'text-red-500' : formData.description.length > 1800 ? 'text-orange-500' : 'text-muted-foreground'}`}>
                   {formData.description.length}/2000
                 </span>
               </Label>
               <Textarea
-                id="description"
+                id="event-description"
                 value={formData.description}
                 onChange={(e) => setFormData(prev => ({ ...prev, description: e.target.value }))}
                 placeholder="What will happen at this event?"
@@ -833,11 +722,11 @@ export function CreateEventDialog({ children, tribeId }: CreateEventDialogProps)
           <div className="space-y-4">
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
-                <Label htmlFor="date">Date *</Label>
+                <Label htmlFor="event-date">Date *</Label>
                 <div className="relative">
                   <Calendar className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                   <Input
-                    id="date"
+                    id="event-date"
                     type="date"
                     value={formData.date}
                     onChange={(e) => setFormData(prev => ({ ...prev, date: e.target.value }))}
@@ -849,11 +738,11 @@ export function CreateEventDialog({ children, tribeId }: CreateEventDialogProps)
               </div>
 
               <div className="space-y-2">
-                <Label htmlFor="time">Time *</Label>
+                <Label htmlFor="event-time">Time *</Label>
                 <div className="relative">
                   <Clock className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-muted-foreground" />
                   <Input
-                    id="time"
+                    id="event-time"
                     type="time"
                     value={formData.time}
                     onChange={(e) => setFormData(prev => ({ ...prev, time: e.target.value }))}
@@ -865,9 +754,9 @@ export function CreateEventDialog({ children, tribeId }: CreateEventDialogProps)
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="duration">Duration (minutes)</Label>
+              <Label htmlFor="event-duration">Duration (minutes)</Label>
               <Input
-                id="duration"
+                id="event-duration"
                 type="number"
                 value={formData.duration}
                 onChange={(e) => setFormData(prev => ({ ...prev, duration: e.target.value }))}
@@ -880,15 +769,15 @@ export function CreateEventDialog({ children, tribeId }: CreateEventDialogProps)
 
           {/* Location */}
           <div className="space-y-2">
-            <Label htmlFor="location">Location (public)</Label>
+            <Label htmlFor="event-location">Location (public)</Label>
             <Input
-              id="location"
+              id="event-location"
               value={formData.place}
               onChange={(e) => setFormData(prev => ({ ...prev, place: e.target.value }))}
               placeholder="e.g., Tech Hub Downtown"
-              aria-describedby="location-hint"
+              aria-describedby="event-location-hint"
             />
-            <p id="location-hint" className="text-xs text-muted-foreground">
+            <p id="event-location-hint" className="text-xs text-muted-foreground">
               Anyone can read this. Share a home address or entry instructions by direct message instead.
             </p>
           </div>
@@ -965,7 +854,6 @@ export function CreateEventDialog({ children, tribeId }: CreateEventDialogProps)
               type="submit"
               disabled={isCreating || isSendingInvites || isUploading}
               className="flex-1"
-              onClick={() => console.log('🔘 Create Event button clicked')}
             >
               {isCreating ? (
                 <>

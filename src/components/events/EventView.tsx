@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { useEvent, useEventRSVPs, useUserRSVP, useEventAttendance } from "@/hooks/useEvents";
 import { useCurrentUser } from "@/hooks/useCurrentUser";
 import { EventHeader } from "./EventHeader";
+import { EventHostActions } from "./EventHostActions";
 import { EventRSVP } from "./EventRSVP";
 import { EventAttendeeList } from "./EventAttendeeList";
 import { EventCheckIn } from "./EventCheckIn";
@@ -173,7 +174,7 @@ function EventDetails({ event, eventId }: { event: NostrEvent; eventId: string }
 
   return (
     <div className="max-w-6xl mx-auto space-y-8">
-      <EventHeader event={event} userRSVP={userRSVP} />
+      <EventHeader event={event} userRSVP={userRSVP} actions={isHost ? <EventHostActions event={event} /> : undefined} />
 
       {/* The one RSVP control on the page, first after the header at every width. */}
       <EventRSVP event={event} eventId={eventId} />

@@ -17,6 +17,7 @@ import { useTribe } from './useTribes';
 import { MAX_FEED_AUTHORS, tribeEventAuthors, tribeModerators } from '@/lib/tribes';
 import { dropHidden } from '@/lib/moderation';
 import { seriesTags, type SeriesRef } from '@/lib/eventSeries';
+import { questionTags, type EventQuestion } from '@/lib/eventQuestions';
 import { eventVisibility, tribesById, visibleEvents, type EventVisibility } from '@/lib/eventVisibility';
 
 // Event types for multi-type support (whitelisted values)
@@ -420,6 +421,8 @@ export interface EnhancedEventInput {
   dTag?: string; // For updates
   /** One date of a series: its place in it and the zone its local time was chosen in (all public). */
   series?: SeriesRef & { zone: string };
+  /** Questions asked with the RSVP (public). Answers are never part of an event. */
+  questions?: EventQuestion[];
 }
 
 /** The unsigned kind 36959 event for `data` (pure; every field in it is public). */
@@ -470,6 +473,11 @@ export function buildEnhancedEventTemplate(data: EnhancedEventInput, now = Math.
   // One date of a series: the tags its other dates are found by
   if (data.series) {
     tags.push(...seriesTags(data.series, data.series.zone));
+  }
+
+  // The questions asked with the RSVP: public, one tag each, in order
+  if (data.questions?.length) {
+    tags.push(...questionTags(data.questions));
   }
 
   // Add type-specific tags

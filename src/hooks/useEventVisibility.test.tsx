@@ -42,19 +42,32 @@ const OWNER_MEMBERS_ONLY = meetup('Owner members night', OWNER, [['visibility', 
 const INVITED = meetup('Invited dinner', HOST, [['visibility', 'private'], ['p', INVITEE]]);
 // Names its tribe only by the legacy slug, which any look-alike tribe can reuse.
 const LEGACY_MEMBERS_ONLY = meetup('Legacy members night', HOST, [['visibility', 'tribe-only']], [['tribe', 'garden']]);
-const ALL = [OPEN, OPEN_BY_OWNER, MEMBERS_ONLY, OWNER_MEMBERS_ONLY, INVITED, LEGACY_MEMBERS_ONLY];
-const RESTRICTED_TITLES = ['Members planning', 'Owner members night', 'Invited dinner', 'Legacy members night'];
+
+// Three dates of one series by the organizer, each shown to a different audience. Every date
+// asks a question with the RSVP, and the last one was canceled.
+const SERIES_TOKEN = 'abc123def456';
+const QUESTION = ['question', 'q1', 'text', 'required', 'QUESTION-TEXT what do you need?'];
+function seriesDate(name: string, ordinal: number, extra: string[][]): NostrEvent {
+  const event = meetup(name, HOST, [['series', SERIES_TOKEN, String(ordinal), '3'], ['start_tzid', 'America/Detroit'], QUESTION, ...extra]);
+  return { ...event, tags: event.tags.map(tag => (tag[0] === 'd' ? ['d', `vv-${SERIES_TOKEN}-00${ordinal}`] : tag)) };
+}
+const SERIES_OPEN = seriesDate('Series open', 1, []);
+const SERIES_MEMBERS = seriesDate('Series members', 2, [['visibility', 'tribe-only']]);
+const SERIES_INVITED = seriesDate('Series invited', 3, [['visibility', 'private'], ['p', INVITEE], ['status', 'canceled']]);
+
+const ALL = [OPEN, OPEN_BY_OWNER, MEMBERS_ONLY, OWNER_MEMBERS_ONLY, INVITED, LEGACY_MEMBERS_ONLY, SERIES_OPEN, SERIES_MEMBERS, SERIES_INVITED];
+const RESTRICTED_TITLES = ['Members planning', 'Owner members night', 'Invited dinner', 'Legacy members night', 'Series members', 'Series invited'];
 const title = (event: NostrEvent) => event.tags.find(([name]) => name === 'title')?.[1] ?? '';
 
 /** What each viewer may be shown, everywhere. */
 const EXPECTED: Array<[string, string | undefined, string[]]> = [
-  ['a logged-out visitor', undefined, ['Open potluck', 'Owner picnic']],
-  ['the organizer', HOST, ['Open potluck', 'Owner picnic', 'Members planning', 'Owner members night', 'Invited dinner', 'Legacy members night']],
-  ['a tribe member', MEMBER, ['Open potluck', 'Owner picnic', 'Members planning', 'Owner members night']],
-  ['a moderator who was not invited', MODERATOR, ['Open potluck', 'Owner picnic', 'Members planning', 'Owner members night']],
-  ['the tribe owner', OWNER, ['Open potluck', 'Owner picnic', 'Members planning', 'Owner members night']],
-  ['an invited non-member', INVITEE, ['Open potluck', 'Owner picnic', 'Invited dinner']],
-  ['an unrelated user', STRANGER, ['Open potluck', 'Owner picnic']],
+  ['a logged-out visitor', undefined, ['Open potluck', 'Owner picnic', 'Series open']],
+  ['the organizer', HOST, ['Open potluck', 'Owner picnic', 'Members planning', 'Owner members night', 'Invited dinner', 'Legacy members night', 'Series open', 'Series members', 'Series invited']],
+  ['a tribe member', MEMBER, ['Open potluck', 'Owner picnic', 'Members planning', 'Owner members night', 'Series open', 'Series members']],
+  ['a moderator who was not invited', MODERATOR, ['Open potluck', 'Owner picnic', 'Members planning', 'Owner members night', 'Series open', 'Series members']],
+  ['the tribe owner', OWNER, ['Open potluck', 'Owner picnic', 'Members planning', 'Owner members night', 'Series open', 'Series members']],
+  ['an invited non-member', INVITEE, ['Open potluck', 'Owner picnic', 'Invited dinner', 'Series open', 'Series invited']],
+  ['an unrelated user', STRANGER, ['Open potluck', 'Owner picnic', 'Series open']],
 ];
 
 // --- a relay small enough to read: events matched by kind, author, d, a and id ---------
@@ -74,7 +87,10 @@ function matches(event: NostrEvent, filter: NostrFilter): boolean {
   if (filter['#e'] || filter['#A'] || filter['#E'] || filter['#p'] || filter['#l'] || filter['#h']) return false;
   return true;
 }
+/** Every read the app asked for, to check what is not read for someone who is not admitted. */
+let asked: NostrFilter[][] = [];
 async function query(filters: NostrFilter[]): Promise<NostrEvent[]> {
+  asked.push(filters);
   if (filters.some(filter => filter.kinds?.includes(34550))) {
     if (tribeLookup === 'fails') throw new Error('relays down');
     if (tribeLookup !== 'ok') await tribeLookup;
@@ -117,6 +133,9 @@ const { default: EventPage } = await import('@/pages/EventPage');
 const eventId = (event: NostrEvent) => `${event.pubkey}:${event.tags.find(([name]) => name === 'd')?.[1]}`;
 const shownTitles = () => ALL.map(title).filter(text => document.body.textContent?.includes(text));
 
+/** How many of the fixture's events a viewer is shown, by the table above. */
+const shownTo = (pubkey: string | undefined) => EXPECTED.find(([, key]) => key === pubkey)![2].length;
+
 /** Records every restricted title that reaches the page, however briefly. */
 function watchForRestricted(): { seen: Set<string>; stop: () => void } {
   const seen = new Set<string>();
@@ -138,7 +157,7 @@ function appWithCache() {
   return { client, wrapper };
 }
 
-beforeEach(() => { viewer = undefined; tribeLookup = 'ok'; relayTribe = tribe; window.history.pushState({}, '', '/'); });
+beforeEach(() => { viewer = undefined; tribeLookup = 'ok'; relayTribe = tribe; asked = []; window.history.pushState({}, '', '/'); });
 afterEach(cleanup);
 
 describe('event visibility is the same wherever an event can be reached', () => {
@@ -168,8 +187,12 @@ describe('event visibility is the same wherever an event can be reached', () => 
           await waitFor(() => expect(screen.getByRole('heading', { name: title(event) })).toBeInTheDocument());
           // The card these viewers get is the one the restricted branch must not render.
           expect(rsvpCard()).toBeInTheDocument();
-          if (viewer) await waitFor(() => expect(rsvpControls()).toHaveLength(3));
-          else expect(within(rsvpCard()!).getByText(/log in to rsvp/i)).toBeInTheDocument();
+          if (!viewer) expect(within(rsvpCard()!).getByText(/log in to rsvp/i)).toBeInTheDocument();
+          else if (event === SERIES_INVITED) {
+            // A canceled date: the people it is shown to see that, and nothing to answer.
+            await waitFor(() => expect(within(rsvpCard()!).getByText('This event was canceled. RSVPs are closed.')).toBeInTheDocument());
+            expect(rsvpControls()).toEqual([]);
+          } else await waitFor(() => expect(rsvpControls()).toHaveLength(3));
           expect(screen.getByRole('tab', { name: 'Attendees' })).toBeInTheDocument();
         } else {
           await waitFor(() => expect(screen.getByText(/is shown only to/i)).toBeInTheDocument());
@@ -181,6 +204,10 @@ describe('event visibility is the same wherever an event can be reached', () => 
           expect(rsvpControls()).toEqual([]);
           expect(screen.queryByText(/checking your rsvp|log in to rsvp/i)).not.toBeInTheDocument();
           expect(screen.queryByRole('tab')).not.toBeInTheDocument();
+          // Nor what the follow-up added: its questions, its place in a series, its other dates.
+          expect(document.body.textContent).not.toContain('QUESTION-TEXT');
+          expect(screen.queryByRole('button', { name: /Other dates/ })).not.toBeInTheDocument();
+          expect(screen.queryByRole('button', { name: /Private note|For the organizer only/ })).not.toBeInTheDocument();
         }
         watch.stop();
         view.unmount();
@@ -196,6 +223,56 @@ describe('event visibility is the same wherever an event can be reached', () => 
     viewer = MEMBER;
     const member = renderHook(() => useTribeEvents(TRIBE_ID, { search: 'night' }), { wrapper: TestApp });
     await waitFor(() => expect(member.result.current.data?.map(title)).toEqual(['Owner members night']));
+  });
+});
+
+describe('a series, its questions and a canceled date follow the same rule', () => {
+  const seriesLookups = () => asked.flat().filter(filter => (filter['#d']?.length ?? 0) > 1);
+  const inboxLookups = () => asked.flat().filter(filter => filter.kinds?.includes(10050));
+
+  it.each(EXPECTED)('"Other dates" lists for %s only the dates they are shown', async (_who, pubkey, allowed) => {
+    viewer = pubkey;
+    render(<TestApp><EventView eventId={eventId(SERIES_OPEN)} /></TestApp>);
+    const control = await screen.findByRole('button', { name: /Other dates/ });
+    expect(control).toHaveTextContent('date 1 of 3 in a series');
+    // Not read until asked for, then with one lookup by the organizer's own addresses.
+    expect(seriesLookups()).toEqual([]);
+    await act(async () => { control.click(); });
+    const list = await screen.findByRole('list', { name: 'Dates of this series' });
+    expect(seriesLookups()).toEqual([{
+      kinds: [36959], authors: [HOST], limit: 3, '#d': [1, 2, 3].map(ordinal => `vv-${SERIES_TOKEN}-00${ordinal}`),
+    }]);
+    const expected = ['Series open', 'Series members', 'Series invited'].filter(name => allowed.includes(name));
+    await waitFor(() => expect(within(list).getAllByRole('listitem')).toHaveLength(expected.length));
+    const links = within(list).queryAllByRole('link').map(link => link.getAttribute('href'));
+    expect(links).toEqual([SERIES_MEMBERS, SERIES_INVITED].filter(event => allowed.includes(title(event))).map(event => `/event/${eventId(event)}`));
+    // A date that is not listed is not named either.
+    for (const hidden of ['Series members', 'Series invited'].filter(name => !allowed.includes(name))) {
+      expect(document.body.textContent).not.toContain(hidden);
+    }
+    if (expected.length < 3) expect(screen.getByText(new RegExp(`Showing ${expected.length} of 3 dates`))).toBeInTheDocument();
+  });
+
+  it('reads nothing about questions or the organizer\'s inbox for someone a date is not shown to', async () => {
+    viewer = STRANGER;
+    render(<TestApp><EventView eventId={eventId(SERIES_MEMBERS)} /></TestApp>);
+    await waitFor(() => expect(screen.getByText(/is shown only to/i)).toBeInTheDocument());
+    expect(document.body.textContent).not.toContain('QUESTION-TEXT');
+    expect(inboxLookups()).toEqual([]);
+    expect(seriesLookups()).toEqual([]);
+    // Nothing that hangs off the event (RSVPs, check-ins, discussion, coordination) was asked for.
+    expect(asked.flat().filter(filter => filter['#a'] || filter['#e'])).toEqual([]);
+  });
+
+  it('shows a member the questions of a date they are shown, and looks the inbox up only then', async () => {
+    viewer = MEMBER;
+    render(<TestApp><EventView eventId={eventId(SERIES_MEMBERS)} /></TestApp>);
+    await screen.findByRole('heading', { name: 'Series members' });
+    const card = await screen.findByRole('region', { name: 'RSVP' });
+    await within(card).findByRole('button', { name: /For the organizer only: questions and private note/ });
+    await waitFor(() => expect(inboxLookups()).toEqual([{ kinds: [10050], authors: [HOST], limit: 1 }]));
+    // The organizer advertises no inbox on this relay: the questions cannot be answered, and that is said.
+    expect(await within(card).findByText(/Their answers can only be sent privately, so they cannot be answered here right now/)).toBeInTheDocument();
   });
 });
 
@@ -252,13 +329,13 @@ describe('switching accounts', () => {
       expect(result.current.tribe.data).toHaveLength(count);
       expect(result.current.village.data).toHaveLength(count);
     });
-    await bothShow(6);
+    await bothShow(shownTo(HOST));
 
     // Back and forth, so each account also returns to what was cached for it earlier.
-    for (const [next, allowed] of [[STRANGER, 2], [MEMBER, 4], [undefined, 2], [INVITEE, 3], [HOST, 6], [STRANGER, 2]] as const) {
+    for (const next of [STRANGER, MEMBER, undefined, INVITEE, HOST, STRANGER]) {
       viewer = next;
       rerender();
-      await bothShow(allowed);
+      await bothShow(shownTo(next));
     }
     for (const snapshot of received) {
       const allowed = EXPECTED.find(([, pubkey]) => pubkey === snapshot.viewer)![2];
@@ -289,7 +366,7 @@ describe('switching accounts', () => {
 });
 
 describe('a membership change made in this app', () => {
-  const MEMBERS_EVENTS = ['Members planning', 'Owner members night'];
+  const MEMBERS_EVENTS = ['Members planning', 'Owner members night', 'Series members'];
 
   it('takes effect in the tribe list, the village list and an open event page at once', async () => {
     const { wrapper } = appWithCache();
@@ -304,7 +381,7 @@ describe('a membership change made in this app', () => {
       expect(result.current.tribe.data).toHaveLength(count);
       expect(result.current.village.data).toHaveLength(count);
     });
-    await bothShow(4);
+    await bothShow(shownTo(MEMBER));
     const page = () => <EventView eventId={eventId(MEMBERS_ONLY)} />;
     const view = render(page(), { wrapper });
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Members planning' })).toBeInTheDocument());
@@ -327,7 +404,8 @@ describe('a membership change made in this app', () => {
     viewer = MEMBER;
     rerender();
     view.rerender(page());
-    await bothShow(2);
+    // Someone who is not a member is shown what a stranger is shown.
+    await bothShow(shownTo(STRANGER));
     await waitFor(() => expect(screen.getByText(/is shown only to members of its tribe/i)).toBeInTheDocument());
     watch.stop();
     expect(received.filter(text => MEMBERS_EVENTS.includes(text))).toEqual([]);
@@ -345,7 +423,8 @@ describe('a membership change made in this app', () => {
     viewer = STRANGER;
     rerender();
     view.rerender(page());
-    await bothShow(4);
+    // Now a member, the newcomer is shown what a member is shown.
+    await bothShow(shownTo(MEMBER));
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Members planning' })).toBeInTheDocument());
   });
 });

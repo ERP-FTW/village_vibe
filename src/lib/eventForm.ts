@@ -2,6 +2,7 @@ import type { NostrEvent } from '@nostrify/nostrify';
 import { EVENT_TYPES, type EnhancedEventInput, type EventType } from '@/hooks/useEvents';
 import { eventVisibility, type EventVisibility } from '@/lib/eventVisibility';
 import { villagesOf } from '@/lib/contentTags';
+import { eventQuestionsOf, type EventQuestion } from '@/lib/eventQuestions';
 
 /** Everything the event form holds. Only `eventInputOf` decides which of it is published. */
 export interface EventFormData {
@@ -35,6 +36,8 @@ export interface EventFormData {
   gameKind: string;
   teamsMode: 'auto' | 'custom';
   occasion: string;
+  /** The questions asked with the RSVP. Public; the answers never pass through this form. */
+  questions: EventQuestion[];
 }
 
 export const EMPTY_EVENT_FORM: EventFormData = {
@@ -62,6 +65,7 @@ export const EMPTY_EVENT_FORM: EventFormData = {
   gameKind: '',
   teamsMode: 'auto',
   occasion: '',
+  questions: [],
 };
 
 const has = (form: EventFormData, ...types: EventType[]) => form.etypes.some(type => types.includes(type));
@@ -113,6 +117,7 @@ export function eventInputOf(form: EventFormData, tribe: string, invitees: strin
     villages: form.villages,
     invitees,
     typeSpecificData: typeSpecificDataOf(form),
+    questions: form.questions,
   };
 }
 
@@ -122,7 +127,8 @@ const pad = (value: number) => String(value).padStart(2, '0');
  * A draft for a new event copied from `source`.
  *
  * Copied: the public listing (title, summary, description, public place, image, time of day,
- * duration, event types and their details, villages, who it is shown to). Not copied: the
+ * duration, event types and their details, villages, who it is shown to, and the questions
+ * asked with the RSVP, which are public; nobody's answers are). Not copied: the
  * date, the identity of the source, invitees, anything sent privately, and whatever other
  * people did with the source (RSVPs, sign-ups, check-ins, comments, promotions). Tags this
  * form does not know are not carried over either.
@@ -163,5 +169,6 @@ export function eventToForm(source: NostrEvent): EventFormData {
     gameKind: first('game_kind'),
     teamsMode: first('teams_mode') === 'custom' ? 'custom' : 'auto',
     occasion: first('occasion'),
+    questions: eventQuestionsOf(source),
   };
 }

@@ -2,6 +2,7 @@ import type { NostrEvent } from '@nostrify/nostrify';
 import type { EventType } from '@/hooks/useEvents';
 import { withVillageTags } from '@/lib/contentTags';
 import { durationSecondsOf, eventToForm, typeSpecificDataOf, type EventFormData } from '@/lib/eventForm';
+import { questionTags } from '@/lib/eventQuestions';
 import {
   CANCELED_STATUS, MAX_SUPERSEDED, formatCalendarDate, localDateTimeIn, supersededIds, zonedStart,
 } from '@/lib/eventSeries';
@@ -34,6 +35,7 @@ export function eventToEditForm(event: NostrEvent, zone: string): EventFormData 
 const EDITABLE: EventField[] = [
   'title', 'summary', 'description', 'place', 'image', 'date', 'time', 'duration', 'etypes', 'visibility', 'villages',
   'invitees', 'foodSlots', 'dietNotes', 'tasks', 'toolsNeeded', 'instructors', 'materials', 'gameKind', 'teamsMode', 'occasion',
+  'questions',
 ];
 
 const normalized = (value: unknown) => JSON.stringify(typeof value === 'string' ? value.trim() : value);
@@ -76,13 +78,14 @@ export function patchEvent(
 ): { revision: EventRevision } | { problem: string } {
   let tags = record.tags.map(tag => [...tag]);
 
-  /** Put `values` where the first `name` tag is (or at the end), removing the others. */
-  const setAll = (name: string, values: string[]) => {
+  /** Put `replacement` where the first `name` tag is (or at the end), removing the others. */
+  const setTags = (name: string, replacement: string[][]) => {
     const at = tags.findIndex(([key]) => key === name);
     const rest = tags.filter(([key]) => key !== name);
     const index = at < 0 ? rest.length : tags.slice(0, at).filter(([key]) => key !== name).length;
-    tags = [...rest.slice(0, index), ...values.map(value => [name, value]), ...rest.slice(index)];
+    tags = [...rest.slice(0, index), ...replacement, ...rest.slice(index)];
   };
+  const setAll = (name: string, values: string[]) => setTags(name, values.map(value => [name, value]));
   const setOne = (name: string, value: string | undefined) => setAll(name, value ? [value] : []);
 
   if (changed.has('title')) setOne('title', form.title.trim());
@@ -121,6 +124,7 @@ export function patchEvent(
   if (changed.has('visibility')) setOne('visibility', form.visibility);
   if (changed.has('visibility') || changed.has('invitees')) setAll('p', form.visibility === 'private' ? form.invitees : []);
   if (changed.has('villages')) tags = withVillageTags(tags, form.villages);
+  if (changed.has('questions')) setTags('question', questionTags(form.questions));
 
   return {
     revision: {

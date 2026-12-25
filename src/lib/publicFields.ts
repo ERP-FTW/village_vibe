@@ -48,6 +48,7 @@ export const EVENT_PUBLIC_FIELDS: PublicField[] = [
   { label: 'Tribe and villages', tags: ['a', 'tribe', 'village', 't'] },
   { label: 'Visibility setting', tags: ['visibility'] },
   { label: 'Invitee list (invite-only events)', tags: ['p'] },
+  { label: 'Questions you ask with the RSVP, and their options (the answers are sent to you privately)', tags: ['question'] },
   { label: 'Event identifier and a short description for other apps', tags: ['d', 'alt'] },
   AUTHOR_FIELD,
 ];

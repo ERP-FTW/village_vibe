@@ -1,4 +1,4 @@
-import { useRef, useState, type MutableRefObject } from "react";
+import { useMemo, useRef, useState, type MutableRefObject } from "react";
 import type { NostrEvent } from "@nostrify/nostrify";
 import { useAuthor } from "@/hooks/useAuthor";
 import { useCurrentUser } from "@/hooks/useCurrentUser";
@@ -10,10 +10,11 @@ import { messageIdOf } from "@/lib/dmDelivery";
 import { genUserName } from "@/lib/genUserName";
 import { supportsNip17 } from "@/lib/nip17";
 import { buildPrivateRsvpMessage, hasPrivateContent } from "@/lib/privateRsvp";
+import { eventQuestionsOf, privateAnswersOf, unansweredRequired } from "@/lib/eventQuestions";
 import { isNewerRSVP, nextRSVPTimestamp, rsvpStatusOf, type RSVPStatus } from "@/lib/rsvp";
 import { isEventCanceled } from "@/lib/eventSeries";
 import {
-  HostPrivateReplies, PrivateMessageStatus, PrivateNoteSection, privateChannelOf, type PrivateAttempt,
+  HostPrivateReplies, PrivateMessageStatus, PrivateNoteSection, RSVPQuestionFields, privateChannelOf, type PrivateAttempt,
 } from "@/components/events/RSVPPrivateFields";
 import { LoginArea } from "@/components/auth/LoginArea";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -159,8 +160,15 @@ function RSVPAnswer({ event, eventId, saved, activeAccount }: RSVPAnswerProps) {
 
   // What goes to the organizer alone. All of it lives in this component, which is keyed by
   // account and event: it is gone when either changes, and it is never stored.
-  const [privateOpen, setPrivateOpen] = useState(false);
+  const questions = useMemo(() => eventQuestionsOf(event), [event]);
+  // With questions to answer the private part starts open; without any it opens on request.
+  const [privateOpen, setPrivateOpen] = useState(questions.length > 0);
   const [privateNote, setPrivateNote] = useState('');
+  const [answers, setAnswers] = useState<Record<string, string>>({});
+  // The answers as they were last put into a message, so that changing only something
+  // else (the public note, say) does not send them again.
+  const [sentAnswers, setSentAnswers] = useState<Record<string, string>>({});
+  const [missing, setMissing] = useState<string[]>([]);
   const [attempt, setAttempt] = useState<PrivateAttempt | null>(null);
   const [retrying, setRetrying] = useState(false);
 
@@ -172,9 +180,14 @@ function RSVPAnswer({ event, eventId, saved, activeAccount }: RSVPAnswerProps) {
   const isHost = user?.pubkey === event.pubkey;
   const host = useAuthor(isHost ? undefined : event.pubkey);
   const hostName = host.data?.metadata?.name || host.data?.metadata?.display_name || genUserName(event.pubkey);
-  // The organizer's inbox is looked up only once the private part is opened.
-  const hostInbox = useInboxRelays(event.pubkey, !isHost && choosing && privateOpen);
+  // The organizer's inbox is looked up only once the private part is open, which it is from
+  // the start only when the event asks questions.
+  const hostInbox = useInboxRelays(event.pubkey, !isHost && choosing && (privateOpen || questions.length > 0));
   const channel = privateChannelOf(supportsNip17(user?.signer), hostInbox);
+  // A first Going or Maybe waits until it is known whether required answers can be sent.
+  const awaitingChannel = !isHost && channel.state === 'checking'
+    && currentStatus !== 'accepted' && currentStatus !== 'tentative'
+    && questions.some(question => question.required);
 
   // A retry from Messages updates the same delivery: show what is true now, not what was returned.
   const outbox = useDmOutbox(event.pubkey);
@@ -189,22 +202,26 @@ function RSVPAnswer({ event, eventId, saved, activeAccount }: RSVPAnswerProps) {
     setEditing(true);
   };
 
-  const cancelEditing = () => {
+  const closeEditor = (kept: Record<string, string>) => {
     setEditing(false);
     setNote('');
     setPrivateNote('');
-    setPrivateOpen(false);
+    setAnswers(kept);
+    setMissing([]);
+    setPrivateOpen(questions.length > 0);
   };
 
+  const cancelEditing = () => closeEditor(sentAnswers);
+
   /** Send (or send again) the private message. Never writes anything public. */
-  const sendPrivately = async (text: string, withRsvp: boolean, sender: string): Promise<boolean> => {
+  const sendPrivately = async (text: string, withRsvp: boolean, sender: string): Promise<{ delivered: boolean; prepared: boolean }> => {
     try {
       const delivery = await sendMessage({ recipient: event.pubkey, message: text, policy: 'nip17-inbox', sender });
       setAttempt({ text, withRsvp, delivery });
-      return delivery.recipient.status === 'delivered';
+      return { delivered: delivery.recipient.status === 'delivered', prepared: true };
     } catch (error) {
       setAttempt({ text, withRsvp, error: error instanceof Error ? error.message : String(error) });
-      return false;
+      return { delivered: false, prepared: false };
     }
   };
 
@@ -235,14 +252,33 @@ function RSVPAnswer({ event, eventId, saved, activeAccount }: RSVPAnswerProps) {
     const sender = user.pubkey;
     const content = note.trim();
     const publicChanged = !(currentStatus === status && currentNote === content);
-    const privateText = !isHost && hasPrivateContent(privateNote, [])
-      ? buildPrivateRsvpMessage({ event, status, note: privateNote })
+    const attending = status !== 'declined';
+
+    // Answers belong to Going and Maybe. They are required only for the first such answer,
+    // and only while they can actually reach the organizer; declining never asks for them.
+    const firstAttending = attending && currentStatus !== 'accepted' && currentStatus !== 'tentative';
+    if (!isHost && firstAttending && channel.state === 'ready') {
+      const lacking = unansweredRequired(questions, answers).map(({ id }) => id);
+      setMissing(lacking);
+      if (lacking.length) {
+        setPrivateOpen(true);
+        toast({ title: 'Answer the required questions', description: 'The organizer needs them for Going or Maybe.', variant: 'destructive' });
+        return;
+      }
+    }
+
+    const answered = attending ? privateAnswersOf(questions, answers) : [];
+    const answersChanged = answered.some(({ id, answer }) => sentAnswers[id] !== answer)
+      || (attending && Object.keys(sentAnswers).some(id => !answered.some(entry => entry.id === id)));
+    const toSend = answersChanged ? answered : [];
+    const privateText = !isHost && hasPrivateContent(privateNote, toSend)
+      ? buildPrivateRsvpMessage({ event, status, note: privateNote, answers: toSend })
       : null;
+    const nextSent = toSend.length ? Object.fromEntries(toSend.map(({ id, answer }) => [id, answer])) : sentAnswers;
 
     if (!publicChanged && !privateText) {
-      // The same answer and note as the saved ones: nothing to sign or send.
-      setEditing(false);
-      setNote('');
+      // The same answer and notes as the saved ones: nothing to sign or send.
+      closeEditor(sentAnswers);
       toast({ title: "RSVP unchanged", description: `Your answer is still ${STATUS_LABEL[status]}` });
       return;
     }
@@ -296,15 +332,17 @@ function RSVPAnswer({ event, eventId, saved, activeAccount }: RSVPAnswerProps) {
 
       // The public part is settled. The private part goes last, and only as the account that tapped.
       let privateSent = true;
+      let prepared = false;
       if (privateText) {
         if (activeAccount.current !== sender) return;
-        privateSent = await sendPrivately(privateText, publicChanged, sender);
+        ({ delivered: privateSent, prepared } = await sendPrivately(privateText, publicChanged, sender));
       }
 
-      setEditing(false);
-      setNote('');
-      setPrivateNote('');
-      setPrivateOpen(false);
+      // Once a message holding the answers is signed, they count as sent: what is missing
+      // is completed by retrying that message, not by writing them into another one.
+      const kept = privateText && !prepared ? sentAnswers : nextSent;
+      if (prepared) setSentAnswers(nextSent);
+      closeEditor(kept);
 
       if (!privateSent) {
         toast({
@@ -394,7 +432,19 @@ function RSVPAnswer({ event, eventId, saved, activeAccount }: RSVPAnswerProps) {
           note={privateNote}
           onNoteChange={setPrivateNote}
           disabled={!!submitting}
-        />
+          title={questions.length ? 'For the organizer only: questions and private note' : undefined}
+          questionsUnavailable={questions.length > 0}
+        >
+          {questions.length > 0 && (
+            <RSVPQuestionFields
+              questions={questions}
+              answers={answers}
+              onChange={(next) => { setAnswers(next); setMissing([]); }}
+              missing={missing}
+              disabled={!!submitting}
+            />
+          )}
+        </PrivateNoteSection>
       )}
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -402,7 +452,7 @@ function RSVPAnswer({ event, eventId, saved, activeAccount }: RSVPAnswerProps) {
           <Button
             key={status}
             onClick={() => handleRSVP(status)}
-            disabled={!!submitting}
+            disabled={!!submitting || (awaitingChannel && status !== 'declined')}
             aria-pressed={currentStatus === status}
             className="w-full"
             variant={currentStatus !== status ? 'outline' : status === 'declined' ? 'destructive' : 'default'}

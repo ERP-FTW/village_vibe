@@ -193,6 +193,10 @@ Events can carry multiple types stored and indexed via tags. Whitelisted values:
 - `["visibility", "public|tribe-only|private"]` - Display and invitation hint for apps (not access control; see Restricted events)
 - `["p", "<invitee-pubkey>"]` - Invitees of invite-only events (repeated; the invitee list is public)
 - `["alt", "Community event for local participation"]` - NIP-31 alternative description
+- `["series", "<token>", "<ordinal>", "<total>"]` and `["start_tzid", "<IANA zone>"]` - One date of a series (see Series of dates)
+- `["status", "canceled"]` - The event was canceled (see Editing and canceling)
+- `["supersedes", "<event-id>"]` - Ids of earlier revisions at this address (repeated; see Editing and canceling)
+- `["question", "<id>", "text|yesno|choice", "optional|required", "<prompt>", ...options]` - A question asked with the RSVP (repeated; see RSVP questions)
 
 ### Type-Specific Enhancement Tags
 
@@ -218,6 +222,74 @@ Events can carry multiple types stored and indexed via tags. Whitelisted values:
 ### Content
 
 Events use a short description (≤500 chars) in the `content` field. Longer details should be in linked NIP-23 stories or sent via DMs for private events.
+
+## Series of dates
+
+NIP-52 leaves recurrence to clients. Village Vibe publishes a repeating event as a bounded set of **independent kind 36959 events**, one per date. There is no parent event, no recurrence rule on the relays and no new kind, so every date keeps its own RSVPs, check-ins, discussion and coordination, and a client that knows nothing about series simply sees separate events.
+
+Each date of a series carries:
+
+| Tag | Meaning |
+|---|---|
+| `["d", "vv-<token>-<NNN>"]` | The address of this date. `<NNN>` is the ordinal, zero-padded to three digits. It contains no colon (event ids in this app are `<pubkey>:<d>`) |
+| `["series", "<token>", "<ordinal>", "<total>"]` | The series token (6–32 lowercase letters and digits, random), this date's place in the series (from 1) and the number of dates when it was published |
+| `["start_tzid", "<IANA zone>"]` | The zone the organizer chose the local time in, e.g. `America/Detroit` |
+| `["a", "34550:<owner>:<d>"]` | The tribe, in full, as on any event |
+
+- **Bound:** a series has 2 to 26 dates. The form refuses a larger plan before anything is written, and a reader ignores a `series` tag whose total is outside that range, whose ordinal is outside 1..total, or whose `d` value is not the one the token and ordinal give.
+- **Local time:** `start` and `end` are ordinary unix timestamps. Each date's `start` is the same local clock time in `start_tzid`, so dates on either side of a daylight-saving change are 167 or 169 hours apart, not 168. Monthly dates are derived from the first date: a series on the 31st skips months without one, and "fifth Friday" skips months that have four.
+- **Finding the other dates:** a client derives every `d` value from the `series` tag and reads them with one filter, `{"kinds":[36959],"authors":[<organizer>],"#d":[...]}`. `series` is not a single-letter tag and is never used in a filter. A result is taken as part of the series only if it has the same author, the same tribe coordinate, the same token and total, and the `d` value its ordinal gives. The app then applies the visibility rule and tribe moderation to each date separately: someone who is shown one date is not thereby shown the others.
+- **Public:** that an event belongs to a series, its ordinal, the total and the organizer's time zone are public, like the rest of the listing.
+- **Publishing:** dates are published one after the other. If one fails, the dates before it stay published and the form names the ones that are missing; a retry writes only those, at their original addresses, after checking each address for an event that arrived without its acknowledgment. Invitations for an invite-only series are sent per date, and a date that is published is only ever sent its missing invitations.
+
+### Editing and canceling
+
+Only the organizer (the event's author) edits or cancels, and only kind 36959 events: NIP-52 calendar events (31923), such as those imported from Odoo, are read and can be copied into a new draft, never rewritten.
+
+- **Edit:** the newest signed record at each affected address is rewritten at the same address with a newer `created_at`. Only the fields the organizer changed are replaced; the kind, `d`, tribe, `series` tag, tags this app does not know and fields changed earlier on a single date are kept. For a series the organizer chooses *this date*, *this and future dates* or *the entire series*. A new time of day is applied to each date on its own calendar day in the series zone (`start_tzid`), not as one timestamp. Editing does not send invitations.
+- **`supersedes`:** each rewrite lists the ids of the revisions it replaced (the most recent 20). RSVPs, check-ins and coordination records point at the address (`a`) and are unaffected by an edit. Older discussion notes and coordination records that only carry an `e` tag are looked up under the current id and the superseded ids. Revisions made by a client that does not write `supersedes` cannot be traced this way.
+- **Cancel:** `["status", "canceled"]` on the same address. Nothing is deleted: the listing, its RSVPs and its discussion stay readable. Village Vibe shows the event as canceled and offers no new RSVP or check-in. `cancelled` is read as the same value.
+- **Partial results:** a batch edit stops at the first date that fails and reports each date as changed, not changed or not attempted. Dates the relays did not return are listed as not found and left alone.
+
+## RSVP questions and private replies
+
+### The RSVP note is public
+
+A kind 31925 RSVP is a public event. Its `content` (the *public note* in Village Vibe) and its `status` are readable by anyone, whatever the event's `visibility` says.
+
+### Private note to the organizer
+
+An attendee can also send the organizer a private note with their RSVP. It is a NIP-17 direct message (kind 14 rumor, sealed and gift-wrapped) to the event's author, and it carries everything that says what it is about inside the encrypted text: the event title, the date of the occurrence with its time zone, the full address `<kind>:<pubkey>:<d>`, the RSVP and the note. Nothing about it is added to the RSVP or to any public tag.
+
+Private RSVP messages are stricter than ordinary chat in this app:
+
+- **NIP-17 only.** A signer without NIP-44 cannot send one; it is not sent as NIP-04.
+- **Advertised inboxes only.** The organizer's copy is published to the relays in the organizer's kind 10050 list, and the sender's copy to the relays in the sender's own list. If the organizer has no kind 10050 list, nothing is sent (ordinary chat would fall back to the app's relays). A lookup that failed is reported as such and is not treated as "no inbox".
+- **Order:** the public RSVP is published first. If it fails, no message is sent. If the message fails after the RSVP succeeded, only the message is retried, with the same signed gift wraps; when only the sender's copy is missing, only that copy is sent.
+- The message appears in the ordinary conversation between the two people, where the organizer can reply. Nothing is decrypted on the event page.
+
+An organizer who has no inbox list can publish one from Village Vibe by pressing a button: it adds the app's current relay as a `["relay", "wss://…"]` tag to their kind 10050 list, keeping every tag the list already had. Nothing is published without that press, and nothing is published if the current list cannot be read.
+
+### Questions
+
+An organizer can ask up to 8 questions with the RSVP, one `question` tag each, in the order they are asked:
+
+```json
+["question", "q1", "choice", "optional", "What can you bring?", "Tools", "Gloves"]
+```
+
+| Position | Value |
+|---|---|
+| 1 | An id that is stable for the life of the question (letters, digits, `_`, `-`; at most 16 characters). Rewording or moving a question keeps its id |
+| 2 | `text` (short text), `yesno` or `choice` (pick one option) |
+| 3 | `optional` or `required` |
+| 4 | The prompt, at most 200 characters |
+| 5… | For `choice`: 2 to 8 options, at most 80 characters each |
+
+- **Questions are public; answers are not.** The prompt and options are part of the public listing, so a question that is itself confidential should be asked in a direct message instead. Answers are never written to the event, the RSVP or any tag: they are sent to the organizer in the same single private message as the private note, each with its question id and the wording it was answered under.
+- **Required** is enforced by Village Vibe only, before someone's first *Going* or *Maybe*, never for declining, and only when the answers can actually be delivered (see above). "No" is an answer. Another client can publish an RSVP without ever showing the questions.
+- **Updates:** changing an answer sends a new message; earlier messages stay as they were. Changing only the public RSVP sends no message.
+- **Unknown or malformed tags** (another type, no prompt, a `choice` with fewer than two options, a repeated id) are ignored without affecting the other questions.
 
 ## Restricted Events (visibility)
 
@@ -463,6 +535,36 @@ Addressable event recording event results and impact.
     ["tools_needed", "gloves, rakes, compost bins"],
     ["village", "brooklyn-heights"],
     ["visibility", "public"],
+    ["alt", "Community event for local participation"]
+  ],
+  "pubkey": "...",
+  "id": "..."
+}
+```
+
+## Example Date of a Series, with Questions
+
+The second of six monthly dates (second Saturdays, 2 pm in Detroit). Every tag is public, including the questions; the answers are not on any relay in readable form.
+
+```json
+{
+  "kind": 36959,
+  "created_at": 1798000000,
+  "content": "Bring what is broken.",
+  "tags": [
+    ["d", "vv-4f9c1e07a2b3-002"],
+    ["a", "34550:<tribe-owner-pubkey>:green-thumbs"],
+    ["tribe", "green-thumbs"],
+    ["title", "Repair café"],
+    ["start", "1802545200"],
+    ["end", "1802552400"],
+    ["place", "Near the library"],
+    ["etype", "meetup"],
+    ["visibility", "public"],
+    ["series", "4f9c1e07a2b3", "2", "6"],
+    ["start_tzid", "America/Detroit"],
+    ["question", "q1", "yesno", "required", "Can you bring a ladder?"],
+    ["question", "q2", "choice", "optional", "What can you bring?", "Tools", "Gloves"],
     ["alt", "Community event for local participation"]
   ],
   "pubkey": "...",

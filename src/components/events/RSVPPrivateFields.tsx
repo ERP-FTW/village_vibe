@@ -4,10 +4,13 @@ import type { UseQueryResult } from '@tanstack/react-query';
 import { ChevronDown, Loader2, Lock, RefreshCw, RotateCcw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
+import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Textarea } from '@/components/ui/textarea';
 import { PrivateInboxSetup } from '@/components/events/PrivateInboxSetup';
 import type { MessageDelivery } from '@/lib/dmDelivery';
+import { MAX_ANSWER, NO, YES, type EventQuestion } from '@/lib/eventQuestions';
 import { npubOf, shortNpub } from '@/lib/npub';
 import { MAX_PRIVATE_NOTE } from '@/lib/privateRsvp';
 
@@ -39,6 +42,8 @@ interface PrivateNoteSectionProps {
   /** Rendered above the note once the channel is ready (the organizer's questions). */
   children?: ReactNode;
   title?: string;
+  /** Shown when the channel is not ready and there are questions that cannot be answered. */
+  questionsUnavailable?: boolean;
 }
 
 /**
@@ -48,7 +53,7 @@ interface PrivateNoteSectionProps {
  */
 export function PrivateNoteSection({
   hostPubkey, hostName, channel, onCheckAgain, checking, open, onOpenChange, note, onNoteChange, disabled, children,
-  title = 'Private note to organizer (optional)',
+  title = 'Private note to organizer (optional)', questionsUnavailable,
 }: PrivateNoteSectionProps) {
   return (
     <Collapsible open={open} onOpenChange={onOpenChange} className="rounded-md border">
@@ -110,8 +115,95 @@ export function PrivateNoteSection({
             </Button>
           </div>
         )}
+        {questionsUnavailable && channel.state !== 'ready' && channel.state !== 'checking' && (
+          <p className="text-xs text-muted-foreground" role="note">
+            The organizer asked questions with this RSVP. Their answers can only be sent privately, so they cannot be answered here right now. You can still RSVP.
+          </p>
+        )}
       </CollapsibleContent>
     </Collapsible>
+  );
+}
+
+interface RSVPQuestionFieldsProps {
+  questions: EventQuestion[];
+  answers: Record<string, string>;
+  onChange: (answers: Record<string, string>) => void;
+  /** Ids of required questions to point out as unanswered. */
+  missing: string[];
+  disabled?: boolean;
+}
+
+/**
+ * The organizer's questions, inside the private part of the RSVP editor. The answers live
+ * in the editor's memory until they are sent in the private message; they go nowhere else.
+ */
+export function RSVPQuestionFields({ questions, answers, onChange, missing, disabled }: RSVPQuestionFieldsProps) {
+  const set = (id: string, answer: string) => onChange({ ...answers, [id]: answer });
+  return (
+    <fieldset className="space-y-3">
+      <legend className="text-sm font-medium">Questions from the organizer</legend>
+      <p className="text-xs text-muted-foreground">
+        For Going or Maybe. Your answers are sent only to the organizer, never with your public RSVP.
+      </p>
+      {questions.map((question) => {
+        const fieldId = `rsvp-question-${question.id}`;
+        const lacking = missing.includes(question.id);
+        const label = (
+          <>
+            {question.prompt}
+            <span className="ml-1 text-xs font-normal text-muted-foreground">({question.required ? 'required' : 'optional'})</span>
+          </>
+        );
+        const problem = lacking && (
+          <p id={`${fieldId}-problem`} className="text-xs text-destructive" role="alert">Please answer this before choosing Going or Maybe.</p>
+        );
+        if (question.type === 'text') {
+          return (
+            <div key={question.id} className="space-y-1">
+              <Label htmlFor={fieldId}>{label}</Label>
+              <Input
+                id={fieldId}
+                value={answers[question.id] ?? ''}
+                onChange={(e) => set(question.id, e.target.value)}
+                maxLength={MAX_ANSWER}
+                disabled={disabled}
+                aria-invalid={lacking || undefined}
+                aria-describedby={lacking ? `${fieldId}-problem` : undefined}
+              />
+              {problem}
+            </div>
+          );
+        }
+        const options = question.type === 'yesno' ? [YES, NO] : question.options;
+        return (
+          <div key={question.id} className="space-y-1">
+            <div id={`${fieldId}-label`} className="text-sm font-medium leading-none">{label}</div>
+            <RadioGroup
+              value={answers[question.id] ?? ''}
+              onValueChange={(answer) => set(question.id, answer)}
+              aria-labelledby={`${fieldId}-label`}
+              aria-describedby={lacking ? `${fieldId}-problem` : undefined}
+              disabled={disabled}
+              className="flex flex-wrap gap-x-4 gap-y-2 pt-1"
+            >
+              {options.map((option, index) => (
+                <div key={option} className="flex items-center gap-2">
+                  <RadioGroupItem value={option} id={`${fieldId}-${index}`} />
+                  <Label htmlFor={`${fieldId}-${index}`} className="font-normal">{option}</Label>
+                </div>
+              ))}
+            </RadioGroup>
+            {!question.required && answers[question.id] && (
+              <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" onClick={() => set(question.id, '')} disabled={disabled}>
+                Clear answer
+              </Button>
+            )}
+            {problem}
+          </div>
+        );
+      })}
+    </fieldset>
   );
 }
 

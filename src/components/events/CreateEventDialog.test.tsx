@@ -6,6 +6,7 @@ import userEvent from '@testing-library/user-event';
 import { generateSecretKey, getPublicKey, nip19, verifyEvent } from 'nostr-tools';
 import { NSecSigner, type NostrEvent, type NostrFilter } from '@nostrify/nostrify';
 import { unwrapDirectMessage } from '@/lib/nip17';
+import { EVENT_PUBLIC_FIELDS, undisclosedTags } from '@/lib/publicFields';
 import { TestApp } from '@/test/TestApp';
 
 /**
@@ -17,6 +18,10 @@ import { TestApp } from '@/test/TestApp';
  * the outbox and the recovery panel are the real ones, so the test can open each guest's
  * invitation with that guest's key and read what they were sent.
  */
+
+// These tests type whole forms key by key. The longest takes about four seconds on its own,
+// which the default five-second limit does not leave room for when the full suite runs beside it.
+vi.setConfig({ testTimeout: 20_000 });
 
 const TRIBE = `${'a'.repeat(64)}:garden`;
 const PHRASE = 'CONFIDENTIAL-PHRASE-door-code-4417';
@@ -33,8 +38,11 @@ let attempts: Attempt[] = [];
 let refuses: (event: NostrEvent, relays?: string[]) => boolean = () => false;
 /** NIP-17 inbox relays people advertise (kind 10050). */
 let inboxes: Record<string, string[]> = {};
+/** Every read the form asked the relays for. */
+let queried: NostrFilter[][] = [];
 const relays = {
   async query(filters: NostrFilter[]): Promise<NostrEvent[]> {
+    queried.push(filters);
     const [filter] = filters;
     if (!filter.kinds?.includes(10050)) return [];
     return (filter.authors ?? []).filter(author => inboxes[author]).map(author => ({
@@ -131,7 +139,7 @@ const toasts = () => toast.mock.calls.map(([options]) => `${options.title}: ${op
 let logged: string[] = [];
 let consoleSpies: Array<{ mockRestore: () => void }> = [];
 beforeEach(() => {
-  attempts = []; inboxes = {}; signedKinds = []; logged = [];
+  attempts = []; inboxes = {}; queried = []; signedKinds = []; logged = [];
   refuses = () => false; signerRefuses = () => false;
   toast.mockClear();
   localStorage.clear(); sessionStorage.clear();
@@ -488,5 +496,96 @@ describe('the ordinary event form', () => {
     await closed();
     expect(meetups()).toHaveLength(1);
     expect(delivered(wrapsFor(ana.pubkey))).toHaveLength(1);
+  });
+});
+
+describe('questions asked with the RSVP', () => {
+  const questionTagsOf = (event: NostrEvent) => event.tags.filter(([name]) => name === 'question');
+  const inboxLookups = () => queried.flat().filter(filter => filter.kinds?.includes(10050));
+  const addQuestion = async (number: number, prompt: string, type?: string) => {
+    await user.click(screen.getByRole('button', { name: 'Add a question' }));
+    await user.type(field(new RegExp(`^Question ${number}$`)), prompt);
+    if (type) await user.selectOptions(screen.getByLabelText(`Answer type of question ${number}`), type);
+  };
+
+  it('adds, reorders and removes questions, requires one only once answers can be received, and publishes them as public tags', async () => {
+    await openForm();
+    await fillListing('Repair café');
+    // No question yet: nothing about an inbox is looked up, and nothing is explained.
+    expect(inboxLookups()).toEqual([]);
+    expect(screen.queryByText(/Each guest's answers come to you in one private message/)).not.toBeInTheDocument();
+
+    await addQuestion(1, 'Anything we should know?');
+    await addQuestion(2, 'Can you bring a ladder?', 'yesno');
+    await addQuestion(3, 'What can you bring?', 'choice');
+    await user.type(screen.getByLabelText('Options of question 3'), 'Tools{Enter}Gloves{Enter}{Enter}Tools');
+    expect(screen.getByText(/The questions and their options are public/)).toBeInTheDocument();
+    expect(screen.getByText(/People who RSVP from another app will not see these questions/)).toBeInTheDocument();
+
+    // The host has no private inbox, so no answer could reach them: "required" is not offered.
+    const setup = await screen.findByRole('group', { name: 'Private inbox' });
+    expect(setup).toHaveTextContent('You have not set up a private inbox (NIP-17), so guests cannot send you their answers.');
+    expect(screen.getByRole('checkbox', { name: 'Question 2 is required' })).toBeDisabled();
+    expect(attempts).toEqual([]);
+
+    // Setting one up is the host's own press of a button, and publishes only the inbox list.
+    await user.click(within(setup).getByRole('button', { name: 'Use relay.nostr.band as my private inbox' }));
+    await screen.findByText('Private messages reach you at relay.nostr.band.');
+    expect(attempts.map(({ event }) => [event.kind, event.tags])).toEqual([[10050, [['relay', 'wss://relay.nostr.band']]]]);
+    await user.click(screen.getByRole('checkbox', { name: 'Question 2 is required' }));
+
+    // Reorder and remove: the choice question first, the text question gone.
+    await user.click(screen.getByRole('button', { name: 'Move question 3 up' }));
+    await user.click(screen.getByRole('button', { name: 'Move question 2 up' }));
+    await user.click(screen.getByRole('button', { name: 'Remove question 2' }));
+    expect(field(/^Question 1$/)).toHaveValue('What can you bring?');
+    expect(field(/^Question 2$/)).toHaveValue('Can you bring a ladder?');
+
+    await submit();
+    await closed();
+    const [event] = delivered(meetups()).map(({ event }) => event);
+    expect(questionTagsOf(event)).toEqual([
+      ['question', 'q3', 'choice', 'optional', 'What can you bring?', 'Tools', 'Gloves'],
+      ['question', 'q2', 'yesno', 'required', 'Can you bring a ladder?'],
+    ]);
+    expect(undisclosedTags(event.tags, EVENT_PUBLIC_FIELDS)).toEqual([]);
+    // Setting up questions messages nobody.
+    expect(attempts.filter(({ event }) => event.kind === 1059 || event.kind === 4)).toEqual([]);
+    expect(meetups()).toHaveLength(1);
+  });
+
+  it('refuses a question that is not complete before anything is signed', async () => {
+    inboxes = { [HOST]: ['wss://inbox.host.example'] };
+    await openForm();
+    await fillListing('Repair café');
+    await user.click(screen.getByRole('button', { name: 'Add a question' }));
+    await submit();
+    expect(toasts()).toContain('Check the questions: Question 1 has no text.');
+
+    await user.type(field(/^Question 1$/), 'What can you bring?');
+    await user.selectOptions(screen.getByLabelText('Answer type of question 1'), 'choice');
+    await user.type(screen.getByLabelText('Options of question 1'), 'Tools');
+    await submit();
+    expect(toasts()).toContain('Check the questions: Question 1 needs at least two options.');
+    expect(signedKinds).toEqual([]);
+    expect(attempts).toEqual([]);
+
+    // With an inbox already advertised, "required" is available without any setup.
+    await user.type(screen.getByLabelText('Options of question 1'), '{Enter}Gloves');
+    await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Question 1 is required' })).toBeEnabled());
+    await user.click(screen.getByRole('checkbox', { name: 'Question 1 is required' }));
+    await submit();
+    await closed();
+    expect(questionTagsOf(delivered(meetups())[0].event)).toEqual([['question', 'q1', 'choice', 'required', 'What can you bring?', 'Tools', 'Gloves']]);
+    expect(attempts).toHaveLength(1);
+  });
+
+  it('publishes no question tag, and looks no inbox up, for an event that asks nothing', async () => {
+    await openForm();
+    await fillListing('Plain meetup');
+    await submit();
+    await closed();
+    expect(questionTagsOf(delivered(meetups())[0].event)).toEqual([]);
+    expect(inboxLookups()).toEqual([]);
   });
 });

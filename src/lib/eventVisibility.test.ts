@@ -130,3 +130,39 @@ describe('visibleEvents', () => {
     expect(visibleEvents([members], MEMBER, tribesById([removed, tribe]))).toEqual([]);
   });
 });
+
+describe('series, questions and cancellation', () => {
+  const extras = [
+    ['series', 'abc123def456', '2', '6'], ['start_tzid', 'America/Detroit'], ['status', 'canceled'],
+    ['supersedes', key('3')], ['question', 'q1', 'text', 'required', 'What do you need?'],
+  ];
+
+  it('change nothing about who an event is shown to', () => {
+    for (const audience of [[], [['visibility', 'tribe-only']], [['visibility', 'private'], ['p', INVITEE]]]) {
+      const plain = meetup([coordinate, ...audience]);
+      const withExtras = meetup([coordinate, ...audience, ...extras]);
+      expect(eventVisibility(withExtras)).toBe(eventVisibility(plain));
+      for (const known of [tribe, null, undefined]) expect(admitted(withExtras, known)).toEqual(admitted(plain, known));
+    }
+    // A series tag naming people or a tribe is not read as either.
+    const spoofed = meetup([coordinate, ['visibility', 'private'], ['series', STRANGER, '1', '2'], ['question', STRANGER, 'text', 'optional', STRANGER]]);
+    expect(admitted(spoofed)).toEqual([HOST]);
+  });
+
+  it('judge every date of a series on its own', () => {
+    const date = (ordinal: number, audience: string[][]): NostrEvent => ({
+      ...meetup([coordinate, ['series', 'abc123def456', String(ordinal), '3'], ...audience]),
+      id: key(String(ordinal + 3)),
+      tags: [['d', `vv-abc123def456-00${ordinal}`], ['title', `Date ${ordinal}`], ['start', String(1_900_000_000 + ordinal)], coordinate,
+        ['series', 'abc123def456', String(ordinal), '3'], ...audience],
+    });
+    const dates = [date(1, []), date(2, [['visibility', 'tribe-only']]), date(3, [['visibility', 'private'], ['p', INVITEE]])];
+    const shownTo = (viewer: string | undefined) =>
+      visibleEvents(dates, viewer, tribesById([tribe])).map(event => event.tags.find(([name]) => name === 'title')?.[1]);
+    expect(shownTo(undefined)).toEqual(['Date 1']);
+    expect(shownTo(STRANGER)).toEqual(['Date 1']);
+    expect(shownTo(MEMBER)).toEqual(['Date 1', 'Date 2']);
+    expect(shownTo(INVITEE)).toEqual(['Date 1', 'Date 3']);
+    expect(shownTo(HOST)).toEqual(['Date 1', 'Date 2', 'Date 3']);
+  });
+});

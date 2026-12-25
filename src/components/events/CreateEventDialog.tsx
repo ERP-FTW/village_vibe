@@ -5,6 +5,7 @@ import { PublicFieldsNotice } from "@/components/privacy/PublicFieldsNotice";
 import { EVENT_PUBLIC_FIELDS } from "@/lib/publicFields";
 import { InvitationRecovery } from "./InvitationRecovery";
 import { EventAudienceFields } from "./EventAudienceFields";
+import { EventQuestionFields } from "./EventQuestionFields";
 import { useCreateEnhancedEvent, useSendPrivateEventDetails, useRetryInvitations, buildPrivateDetailsMessage, invitationsComplete, type InvitationOutcome, getEventTypeInfo, EVENT_TYPES } from "@/hooks/useEvents";
 import { mergeInvitees, parseInvitees } from "@/lib/invitees";
 import { EMPTY_EVENT_FORM, eventInputOf, eventToForm, type EventFormData } from "@/lib/eventForm";
@@ -21,6 +22,9 @@ import { SeriesProgress } from "./SeriesProgress";
 import { SeriesScopeFields, affectedRecords } from "./SeriesScopeFields";
 import { RevisionResults } from "./RevisionResults";
 import type { NostrEvent } from "@nostrify/nostrify";
+import { useInboxRelays } from "@/hooks/useInboxRelays";
+import { questionsProblem } from "@/lib/eventQuestions";
+import { supportsNip17 } from "@/lib/nip17";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -413,6 +417,11 @@ export function CreateEventDialog({ children, tribeId, source, editing, open: co
   const wasOpen = useRef(false);
   // What the form showed when an edit was opened: saving rewrites only what differs from it.
   const openedWith = useRef<EventFormData>(EMPTY_EVENT_FORM);
+
+  // Private answers reach the organizer only through an advertised NIP-17 inbox. It is
+  // looked up only once the form has a question.
+  const ownInbox = useInboxRelays(user?.pubkey, open && formData.questions.length > 0);
+  const canReceiveAnswers = supportsNip17(user?.signer) && !!ownInbox.data?.length;
   useEffect(() => {
     if (open && !wasOpen.current && (source || editing)) {
       const initial = editing ? eventToEditForm(editing, zone) : eventToForm(source!);
@@ -505,6 +514,23 @@ export function CreateEventDialog({ children, tribeId, source, editing, open: co
       toast({
         title: "Error",
         description: "Please select at least one event type",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    const questionProblem = questionsProblem(formData.questions);
+    if (questionProblem) {
+      toast({ title: "Check the questions", description: questionProblem, variant: "destructive" });
+      return;
+    }
+    // A required answer only makes sense if it can reach the organizer. Checked when the
+    // questions are being set, not on an edit that leaves them as they were.
+    const questionsTouched = !editing || JSON.stringify(openedWith.current.questions) !== JSON.stringify(formData.questions);
+    if (questionsTouched && !canReceiveAnswers && formData.questions.some(question => question.required)) {
+      toast({
+        title: "Check the questions",
+        description: "Set up a private inbox before requiring answers, or make the questions optional.",
         variant: "destructive",
       });
       return;
@@ -1032,6 +1058,14 @@ export function CreateEventDialog({ children, tribeId, source, editing, open: co
             problems={inviteeProblems}
             inviteInputRef={inviteInputRef}
             messaging={!editing}
+          />
+
+          <Separator />
+
+          <EventQuestionFields
+            value={formData.questions}
+            onChange={(questions) => setFormData(prev => ({ ...prev, questions }))}
+            canReceiveAnswers={canReceiveAnswers}
           />
 
           <PublicFieldsNotice

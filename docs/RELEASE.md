@@ -1,6 +1,8 @@
 # Test releases
 
-Live testing uses a manually deployed build of one checked commit. Use Shakespeare's preview/deploy controls for a Shakespeare-hosted site, or the GitHub Actions workflow for GitHub Pages. Nothing deploys automatically: `.github/workflows/deploy.yml` only runs when started by hand.
+The public site is built and deployed by Cloudflare Pages whenever the `production` branch changes; see [Cloudflare Pages](#cloudflare-pages). Other branches get preview deployments there.
+
+Live testing elsewhere uses a manually deployed build of one checked commit. Use Shakespeare's preview/deploy controls for a Shakespeare-hosted site, or the GitHub Actions workflow for GitHub Pages. Neither of those deploys automatically: `.github/workflows/deploy.yml` only runs when started by hand.
 
 ## Shakespeare preview and deployment
 
@@ -22,6 +24,58 @@ The transcript's relay/config edits were diagnostic attempts. `AppProvider` alre
 
 References: [Shakespeare's builder](https://github.com/soapbox-pub/shakespeare/blob/75f3d6caebd29ae4d8b9c9a87df3797b556c0df4/src/lib/build/index.ts), [official deployment guide](https://soapbox.pub/blog/shakespeare-deploying-sharing-projects).
 
+## Cloudflare Pages
+
+Cloudflare Pages builds the site itself through its GitHub integration. There is no deployment workflow in this repository for it, no Wrangler configuration and no Worker. `almost` stays the development branch; `production` is what the public site serves.
+
+### One-time setup
+
+In the Cloudflare dashboard, under **Workers & Pages**, create a Pages project by importing the `ERP-FTW/village_vibe` repository:
+
+| Setting | Value |
+| --- | --- |
+| Project name | `village-vibe` |
+| Production branch | `production` |
+| Framework preset | None |
+| Build command | `npm test` |
+| Build output directory | `dist` |
+| Root directory | (leave empty) |
+| Environment variables (Production and Preview) | `NODE_VERSION` = `22`, `VITE_BASE_PATH` = `/` |
+| Preview deployments | All non-production branches (the default) |
+
+Pages installs dependencies with `npm ci` before the build command, because the repository has a `package-lock.json`. `npm test` then runs the type check, lint, the tests and the production build, so a commit that fails any of them is not deployed. `.nvmrc` also pins Node 22.
+
+The custom domain is a subdomain whose DNS stays at DigitalOcean. Add it in this order:
+
+1. In the Pages project, **Custom domains → Set up a custom domain**, enter `village.mack-celeration.com`.
+2. Only then, at DigitalOcean, create the record `village` `CNAME` → the project's own `*.pages.dev` hostname, exactly as the dashboard shows it. A CNAME created before step 1 answers with error 522.
+
+No nameserver change is involved. Cloudflare issues the certificate once the CNAME resolves. If `mack-celeration.com` ever gets CAA records, they must allow Cloudflare's certificate authorities.
+
+### What the Pages build does differently
+
+`scripts/cloudflare-pages.mjs` runs at the end of every `npm run build` and does nothing unless Cloudflare Pages is building (`CF_PAGES=1`). On Pages it:
+
+- removes `dist/404.html`. Pages answers unknown paths with `index.html` only when the output has no top-level `404.html`; with one, direct links and reloads of client-side routes are served as HTTP 404;
+- removes the `/* /index.html 200` line from `dist/_redirects`, which Pages does not need;
+- writes `dist/build-info.json` with the commit (`CF_PAGES_COMMIT_SHA`), the branch (`CF_PAGES_BRANCH`), the base path and the build time. Nothing else from the build environment is recorded.
+
+Builds for every other host are unchanged and still contain `404.html` and `_redirects`. CI builds the Pages output as well and checks those three points.
+
+### Releasing
+
+1. Land the change on `almost` through a pull request. CI must pass. Pages builds a preview of the branch.
+2. Open a pull request from `almost` into `production` and merge it once CI passes. Never force-push `production`.
+3. Pages builds that commit and, if `npm test` passes, makes it the live site. A failed build leaves the previous deployment live.
+4. Check `<site>/build-info.json`: `commit` must be the merged commit and `branch` must be `production`. Then run the [checks after deploying](#checks-after-deploying-before-inviting-testers).
+
+Preview deployments are public at their own `*.pages.dev` addresses and never change the production site or the custom domain.
+
+### Rolling back
+
+- **Fastest:** in the Pages project, **Deployments → All deployments**, open the menu of the last good production deployment and choose **Rollback to this deployment**. This changes what is served at once and leaves the repository as it is, so follow it with the step below, or the next push to `production` will deploy the newer code again.
+- **In the repository:** revert the faulty commit on `production` through a pull request (`git revert`, no force-push). Pages deploys the revert like any other release. Make the same revert on `almost`.
+
 ## GitHub Pages
 
 ### One-time setup
@@ -39,7 +93,7 @@ The base path drives everything that depends on where the app lives:
 - share and QR links (`src/lib/appUrl.ts`);
 - the manifest, which uses relative paths.
 
-`npm run build` writes `dist/404.html`, a copy of `index.html`. GitHub Pages serves it for unknown paths, so direct links and reloads of client-side routes load the app.
+`npm run build` writes `dist/404.html`, a copy of `index.html`. GitHub Pages serves it for unknown paths, so direct links and reloads of client-side routes load the app. Only a Cloudflare Pages build leaves it out.
 
 ### Deploying a commit
 
@@ -55,7 +109,7 @@ The base path drives everything that depends on where the app lives:
 
 Run these against the deployed URL in a desktop and a mobile browser:
 
-- [ ] For a GitHub Actions deployment, `<site>/build-info.json` shows the commit you meant to deploy. For Shakespeare, record the pulled commit and any local changes before building.
+- [ ] For a Cloudflare Pages or GitHub Actions deployment, `<site>/build-info.json` shows the commit you meant to deploy. For Shakespeare, record the pulled commit and any local changes before building.
 - [ ] The root URL loads.
 - [ ] Direct loads and reloads work for each route type:
   - `/tribes`;

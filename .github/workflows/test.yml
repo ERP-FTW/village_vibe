@@ -2,7 +2,7 @@ name: Test
 
 on:
   push:
-    branches: [ "main", "almost" ]
+    branches: [ "main", "almost", "production" ]
   pull_request:
   # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
@@ -25,3 +25,16 @@ jobs:
           
       - name: Run tests
         run: npm run test
+
+      # Cloudflare Pages builds the site itself. This checks the output it will get.
+      - name: Check the Cloudflare Pages output
+        env:
+          CF_PAGES: "1"
+          CF_PAGES_COMMIT_SHA: ${{ github.sha }}
+          CF_PAGES_BRANCH: ${{ github.ref_name }}
+          VITE_BASE_PATH: /
+        run: |
+          npm run build
+          test ! -e dist/404.html
+          test ! -e dist/_redirects
+          grep -q "\"commit\": \"$CF_PAGES_COMMIT_SHA\"" dist/build-info.json
